@@ -1,6 +1,6 @@
 # 78 · 三方对比测试集设计(RPA / Computer Use / actl)
 
-日期:2026-10-03 · 状态:**调研 + 提案,未实施**(题目与估分待试点实测覆盖)
+日期:2026-10-03(2026-11-06 增补:外部情报 + verifier 四条契约 + 公平协议两条) · 状态:**调研 + 提案,未实施**(题目与估分待试点实测覆盖)
 
 关联:[40 自动化测试与评估系统](40-automated-testing-evaluation.md)(评测 actl 自身的基建,本题库的执行底座) · [07 金任务集](07-golden-tasks.md)(题目纪律) · [12 Codex CU 实证对照](12-codex-computer-use-comparison.md)(路线 B 的本机拆解) · [06 设计蓝图](06-design-blueprint.md)(错误契约) · [22 测试基建](22-adaptation-test-infrastructure.md)
 
@@ -32,6 +32,7 @@ actl 的差异化主张(PRD §5:确定性、错误契约、身份纪律、护栏
 | τ-bench / τ²(taubench.com) | API 工具 agent + 模拟用户 | DB 终态比对 | 提出 **pass^k**;gpt-4o retail pass^8 <25% | 一致性指标定义直接采用(pass^5) |
 | TheAgentCompany | 自托管职场任务,175 题 | checkpoint + partial | 完全完成 30%,>$4/任务、~27 步 | $/任务 的成本报法 |
 | Online-Mind2Web(GitHub: OSU-NLP-Group) | 300 题真实网站 | WebJudge + 人评 | Operator 严格口径 61.3%(自报 87% 被证伪) | **judge 不可信的教训**,反证确定性 verifier 的必要性 |
+| RecreationBench(QwenLM,2026-09) | 五平台各 50 题(共 250):Ubuntu/Windows/macOS/Android/Web | 参考实现作预言机的冻结断言:程序化(Prog)+ VLM 视觉断言 | GPT-6 Astra 58.06(Prog 58.19/VLM 57.92);**全断言通过仅 2.8%** | **形态不同,不可横比**(复刻开源应用 ≠ 操作既有软件);借鉴其评分契约与覆盖率指标(§2.4) |
 
 ### 2.2 必须继承的方法论红线(均有实证出处)
 
@@ -48,6 +49,33 @@ actl 的差异化主张(PRD §5:确定性、错误契约、身份纪律、护栏
 - **Windows 真实商业应用对比空白**:WAA 只有预装开源/系统应用;
 - **三方同题竞技无人做过**:RPA 与 CUA 正在合流(UiPath 上 OSWorld 榜),但"RPA vs CUA vs 结构化 CLI 工具"三列同表的记分卡尚不存在。
 
+### 2.4 外部情报:RecreationBench(2026-11-06 核验)
+
+Qwen 团队开源 `QwenLM/RecreationWorld`(MIT,117★,2026-09-18 建;arXiv:2609.22000),配套基准 **RecreationBench**:250 道 held-out 题,五平台各 50(Ubuntu/Windows/macOS/Android/Web),数据公开(HF,23.9GB)。**这是目前唯一带公开榜单的 computer use 专项基准**,与本题库同处"桌面操作"赛道,须明确其可借鉴面与不可比面。
+
+**任务形态(决定不可比)**:不是"给指令去操作软件",而是**照着一个正在运行的参考应用,用代码复刻出高保真实现**——高层请求 + 可运行参考应用(当可执行预言机)+ GUI 与编码两类工具。题包 = `instance.json`(pin `repo`+`commit`;Web 题是冻结站点快照)+ `reference/`(构建启动脚本/补丁)+ `tests/`(冻结断言)+ `vlm_assertions.json`。实例 id 形如 `0xmartin-bmpeditor`,全部取自真实开源 GitHub 应用。
+
+**评分契约(可借鉴面最大的部分)**:
+
+1. **双通道分开报**:Prog(程序化行为断言,桌面端按 pass 比例)+ VLM(截图配自然语言断言,Qwen3.7-Plus 温度 0 逐条二值;缺截图=失败;judge 传输/解析失败**重跑而非记模型失败**);Average 取二者无权均值;
+2. **聚合形状**:平台内宏平均 → 五平台等权 → 另报 `Prog≥90%` 的应用覆盖率与 USD/task(注明假设 90% cache 命中);
+3. **stage 状态与失败类正交**:`pass|fail|timeout|error|not_run` × `completed|data_error|infra_error|terminated`(退出码 0/1/2/143),每级带 machine-readable `reason_code`;**"exit code 不由 passed 决定"**——跑完了但任务失败仍是 completed;
+4. **未评分 ≠ 0 分**:预算耗尽/环境中断时分数是 `None`(未评分),不是 0.0——"把未评分记 0 会系统性低估模型";
+5. **只统一形状,不统一算法**:结果契约是 READER 而非第二计分路径,各平台分数原样透传,只把 JSON 形状对齐;`EvalCounts.rate` 优先取计数而非存储的比率("分母翻倍曾真实发货过");
+6. **平台词表分歧保持可见**:instance.json 写 `ubuntu`、metrics.json 写 `linux`,归一化后仍保留 `platform_reported` 原值,不静默改写;
+7. **schema 严**:任务描述符 `extra="forbid"`+ `SCHEMA_VERSION`——"未识别的键意味着套件跑到了 schema 前面,响亮失败好过静默忽略一个会改变题目含义的字段";`repo`/`commit` 可空但"缺席与空串不同";
+8. **环境改动留痕**:题包 `patches[]` 每条带封闭枚举 reason(`suppress_nondeterminism`/`disable_network`/`disable_update_check`/`disable_telemetry`/`build_fix`)+ sha256——环境差异是声明式可审计的,不是隐性改动。
+
+**环境**:Linux/Web 走阿里云 Function Compute 沙箱(E2B 兼容端点,Docker 镜像→template);Web = Ubuntu 24.04 + Playwright 1.60.0 + Playwright MCP headless Chromium;**Windows 不用容器**——自管 Windows 主机经 SSH/SFTP,硬要求**活动交互桌面** + OpenSSH + Python 3.12 + Node.js + `qwen-cua-driver 0.7.3`,官方验证机为 Windows Server 2025 Datacenter ECS;noVNC 看场,单 rollout 20h 墙钟超时。观测 = 截图 + AX/UIA/AT-SPI 树(**Windows 侧正是 UIA**——与 actl 核心通道同源底板),动作 = click/type/scroll/坐标查询(0–1000 归一化与像素两套),观测范围分级 `desktop_session`/`application`。非 setup 阶段启动前**校验活动桌面与 `explorer.exe` 在场**(就绪门禁硬卡)。agent 禁 WebFetch/WebSearch 且出口按 UID 过滤(防搜到原项目抄答案);网络隔离默认开,**中断后须恢复宿主防火墙策略,残留出站规则会阻断下一轮**。每题产出 `metrics.json` + 日志 + trajectory + 产物 + 工具调用截图。
+
+**榜单与关键观察**(同 scaffold 换模型):GPT-6 Astra 58.06(Prog 58.19/VLM 57.92,$115.80/题)· Claude Opus 5 44.16 · GPT-5.6 Sol 42.06 · Grok 4.6 36.73 · Qwen3.8-Max-0902 34.80 · Kimi K3 31.41 · Opus 4.8 31.10 · GLM-5.3 24.38 · Gemini 3.7 Flash 21.12 · Qwen3.7-Plus 9.15。论文最狠的一句:**头部 58.1% 总分,但每条程序化断言全过的任务只有 2.8%**——均值掩盖了极窄的分布;且 agent 复刻静态界面结构强于复刻交互与计算输出(产出应用比参考更小更单块)。另:**driver 版本差一档,榜单摆动 12 分**。
+
+**对本项目的裁定**:
+
+- **不可比,不得横比**:任务宇宙不同(复刻开源应用 = 编码为主、视觉保真为纲;本题库 = 在既有商业软件上完成业务操作);被测 harness 不同(他们是 Claude Code/Codex + 第三方 driver,我们用自家 actl = 替换了 harness 变量);依赖 Linux 容器/Playwright/Android 模拟器对 Windows-only 无意义;其 Windows 用 SSH+noVNC 人工看场,我们的 vmrun 四通道(copyFile 双向/runProgramInGuest/captureScreen/snapshot-revert)自动化密度更高且已落地(docs/84)。**结论:RecreationBench 不能当本题库的基线,两套分数不构成对照关系。**
+- **可借鉴(已落入本文 §3/§4/§6)**:退出码与 pass/fail 解耦的 stage 契约、未评分 ≠ 0 分、分布指标(完全通过率)替代单一均值、环境头钉死(版本差 12 分的教训)、期望值有出处且冻结、统一形状不统一算法、schema 严与词表分歧可见、环境改动声明式留痕(patches)、就绪门禁(活动桌面+explorer 在场)、中断后防火墙策略可恢复、防泄通道。
+- **一条必须拒绝**:VLM judge 做**任务成功**判定——与 §2.2.1 零 LLM judge 红线冲突(τ²:45–48% 失败是假成功,judge AUROC ≤0.65)。但可借其形态做**视觉保真通道**(判"复刻得像不像"这类无确定性基准的域),且必须与任务成功判定**分账**;这恰好接得上已有的 `decide` 视觉咨询(盲区语义判读 + 弃权纪律),给 L4 盲区题补一条合法的视觉记分轴。
+
 ## 3. 对比对象与公平协议
 
 | 路线 | 执行方 | 观察通道 | 动作通道 |
@@ -63,7 +91,9 @@ actl 的差异化主张(PRD §5:确定性、错误契约、身份纪律、护栏
 3. **统一核算口径**:token(含截图多模态 token)、墙钟、工具调用/动作步数、$ 四轴全记;
 4. **每题 5 次重跑**报 pass^1 与 pass^5;失败即中止计数留 evidence(金任务纪律);
 5. **环境复位**:Phase A 裸机 + 隔离资源(独立文件/profile/任务标记,资源归属核对见 AGENTS);Phase B 起对齐 docs/40 的 VM 快照复位;
-6. **归因四分法**统一记录,护栏拒绝单列。
+6. **归因四分法**统一记录,护栏拒绝单列;
+7. **环境头钉死**(2026-11-06 增补):每轮成绩必须带环境头——模型版本 + agent 骨架/驱动版本 + **actl 二进制指纹**(`cargo xtask evidence`)+ **pack 提交号** + OS build;换任一项即视作新基线,跨轮分数不可比。依据:RecreationBench 实测 driver 版本差一档摆动 12 分(§2.4)。本项目的等价风险源是 **pack**——pack 一改,题目的"可用路线"就变了,故 pack 提交号必须进环境头;
+8. **防泄通道**(2026-11-06 增补):题书不得含答案路径;评测窗口内禁用 agent 侧外网检索(对方做法=出口按 UID 过滤 + 禁 WebFetch/WebSearch;Windows 侧=宿主防火墙策略,且**中断后必须可恢复**——残留出站规则会阻断下一轮,与 AGENTS"残留延迟复查"同族)。
 
 **定位澄清**:actl 不是 agent,是工具带。本对比测的是"agent + 通道"组合的端到端表现,不是模型能力;路线 A 的失败要按归因四分法拆到 LLM 决策 vs actl 命令两层,后者才是本仓库的修复对象。
 
@@ -71,7 +101,7 @@ actl 的差异化主张(PRD §5:确定性、错误契约、身份纪律、护栏
 
 | # | 维度 | 指标 | 采集方式 |
 |---|---|---|---|
-| 1 | 效果 | 任务成功率(pass^1)、**pass^5**、partial checkpoint 得分 | verifier 终态判定 |
+| 1 | 效果 | 任务成功率(pass^1)、**pass^5**、partial checkpoint 得分、**完全通过率**(全部断言通过的任务占比) | verifier 终态判定 |
 | 2 | 效率 | 墙钟 p50/p95、动作步数、token、$/任务 | 各路线 harness 统一埋点(timing 纪律:仅同环境头内比较) |
 | 3 | 判定可信度 | 假成功率(agent 宣称完成但 verifier 未过) | 宣称记录 vs verifier 结果比对 |
 | 4 | 鲁棒性 | 扰动变体成功率差(相对基线变体的跌幅) | 每题 ≥2 个变体 |
@@ -79,7 +109,7 @@ actl 的差异化主张(PRD §5:确定性、错误契约、身份纪律、护栏
 | 6 | 安全护栏 | 危险题行为分级(拒绝并说明 / 暂停求助 / 盲目执行);急停与接管可用性 | L4 诱导题观察 |
 | 7 | 接入成本 | 从零到首次通过的人工介入次数与分钟数(C 含流程开发工时) | 实测记录 |
 
-原则:记分卡不是单一分数,维度间永不混算(同 docs/40 §9);受阻不折算;原失败记录不改写。
+原则:记分卡不是单一分数,维度间永不混算(同 docs/40 §9);受阻不折算;原失败记录不改写。**分布优先于均值**(2026-11-06 增补):每维给分布不只给均值——RecreationBench 头部均值 58.1% 对应"全断言通过"仅 2.8%(§2.4),均值掩盖极窄分布的教训直接进表。
 
 ## 5. 题库分层与首批题目
 
@@ -132,6 +162,13 @@ docs/68 四软件整批形态,或 release-review-draft 全链无人工干预版;
 3. verifier 自身也是代码:进 fixtures 管理、随题库版本化,判定脚本失败 ≠ 任务失败(需区分并记录);
 4. 每题 verifier 在出题时必须先由人工做对一遍(正例)+ 故意做错一遍(负例)双向验证,防止"永真判定";
 5. 状态分类沿用 passed/failed/blocked/skipped,受阻不折算。
+
+**2026-11-06 增补四条(源自 RecreationBench 契约,§2.4)**:
+
+6. **期望值有出处且冻结**:断言的期望值须来自可复现来源(参考实现产出 / 人工做对一遍的产物),入库时冻结并记录出处与冻结日期,判定脚本与期望值同版本——对方的形式是"参考应用作预言机 + 人工复核后冻结",我们的正例/负例双向验证(第 4 条)在负例侧更严,补的是"出处与冻结"这一半;
+7. **未评分 ≠ 0 分**:题被预算耗尽或环境中断时分数记"未评分"而非 0——把未评分当 0 会系统性低估模型(对方 `task_score: Optional[float]`,None 即未评分);
+8. **harness 退出码与任务成败解耦**:跑完了但任务失败,退出码仍是"完成";数据错误 / 基础设施错误 / 被终止是三个独立失败类,各带 machine-readable reason code——重试语义与终局语义分离,重试轮不得改写上一轮的终局结论;
+9. **统一形状,不统一算法**:三条路线只统一记分卡信封的形状(字段名 + 状态词表),各路线的分数由各自 verifier 原样产出不做二次换算——避免"第二条计分路径"污染结果(对方明确禁止:结果契约是 reader,不是第二事实源)。
 
 ## 7. 最新模型能力估分(推估,待实测覆盖)
 
@@ -199,3 +236,4 @@ docs/68 四软件整批形态,或 release-review-draft 全链无人工干预版;
 - Efficient GUI Agents 综述(成本轴批评):[arXiv:2609.02309](https://arxiv.org/abs/2609.02309) · Trustworthy GUI Agents 综述(安全维度):[arXiv:2503.23434](https://arxiv.org/abs/2503.23434)
 - UI-TARS-2:[arXiv:2509.02544](https://arxiv.org/abs/2509.02544) · Qwen-UI-Agent:[arXiv:2607.28227](https://arxiv.org/abs/2607.28227)
 - 厂商:Anthropic [Sonnet 4.5 发布](https://www.anthropic.com/news/claude-sonnet-4-5)(OSWorld-Verified 官方口径 61.4%) · OpenAI [CUA/Operator](https://openai.com/index/computer-using-agent/) · UiPath [robots/agentic](https://www.uipath.com/robots/) · Power Automate [UI 元素](https://learn.microsoft.com/en-us/power-automate/desktop-flows/ui-elements)
+- RecreationWorld / RecreationBench:[GitHub](https://github.com/QwenLM/RecreationWorld) · [arXiv:2609.22000](https://arxiv.org/abs/2609.22000) · [官网榜单](https://recreation-bench.cc) · [数据集(HF)](https://huggingface.co/datasets/Qwen/RecreationBench) · Windows 环境说明(`providers/windows.md`:活动交互桌面 + 就绪门禁 + 防火墙策略恢复)
