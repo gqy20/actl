@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`cargo xtask gc`——target 构建与验收产物按龄回收(build,2026-11-20)**:target/ 曾积到 148.4GiB/48 万文件(debug/incremental 76.8G、debug/deps 54.2G、上千个跑测暂存目录 8.5G);暂存目录"跑一次多一批",只清不清会慢慢涨回来,而写入点分散(install-stage、build_pair 的 target/validation、各轮 run id 目录),故回收放在任务入口而非各写入点。口径:**永不删** debug/release/evidence/tmp 与 target 根文件;近 N 天(默认 30)内动过的目录保留(可追溯);acceptance-record/acceptance-s2 按名字保留(逐步骤验收 JSON);validation 是 regress/timing 的 release 构建目录(`build_pair` 用 `--target-dir`),按在用 profile 处理,仅 `--purge-profiles` 才动;debug/incremental 影响增量速度,仅 `--purge-incremental` 才动;debug/deps 超龄产物可删(cargo 会重建),近期产物保留以维持增量。**默认只盘点不删**(`--apply` 才删);被占用/无权限的文件如实保留并逐条报错,不硬删;报告落 `target/gc-report.json`,`--json` 另打印到 stdout 供外部调度消费。xtask 仍零依赖(手写 JSON 与 civil date 换算)。单测 7 例(永不删目录/按名保留/在用 profile 需显式开关/近期保留超龄删/未知时间按超龄/JSON 转义/日期换算)。
+
 ### Changed
 
 - **cargo 依赖组升级×6(build,dependabot #10 补全)**:serde_json 1.0.151→1.0.154 / tokio 1.53.2→1.53.3 / rmcp 3.5→3.6 / zip 8.6→9.0 / ureq 2→3 / serde-saphyr 1.3→2.0(TECH_STACK §3 版本行同步)。三个大版本的迁移面:①zip 9 `file_names()` 迭代项变 `Result`(条目名读取可失败)——xlsx 证据的 sharedStrings 命中判定改 `is_ok_and` 比较,失败即不匹配;②ureq 3 `AgentBuilder`→`Agent::new_with_config`,`Error::Status(code,response)` 变体移除——decide 决策通道改 `http_status_as_error(false)` 保住 4xx/5xx 响应体可读(错误详情截断语义不变),`timeout_global` 对齐旧 `.timeout()` 整次调用覆盖,响应体读取加 2MB 上限(ureq 3 官方建议);③serde-saphyr 2 与 rmcp 3.6 零代码改动。workspace check/clippy/tests 全绿(58 套件 0 失败);devtools 的 zip 用途(install/package)编译即兼容。

@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod gc;
+
 /// 单文件行数上限(整文件计数,含注释与空行):> WARN 警告,> DENY 门禁失败。
 /// 依据:社区惯例手写 Rust 非测试代码 ~400–800 行/文件为宜,超过即拆分信号
 /// (serde/clap 等一线 crate 中位数 150–220 行,仅保留个别 2–5k 聚合核心)。
@@ -22,6 +24,7 @@ fn main() -> ExitCode {
         Some("dev") => dev(),
         Some("evidence") => evidence(),
         Some("doctor") => doctor(std::env::args().nth(2).as_deref()),
+        Some("gc") => gc::run(&std::env::args().skip(2).collect::<Vec<String>>()),
         Some("fmt") => code(run(&["fmt", "--all"])),
         Some("regress") => regress(),
         Some("timing") => timing(),
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
                  cargo xtask dev     diagnosis loop: incremental DEBUG build of actl (seconds; never --release here)\n  \
                  cargo xtask evidence  evidence round: RELEASE build + binary fingerprint logged to target/evidence/\n  \
                  cargo xtask doctor [--clean]  one-shot diagnosis: process census (live/ghost), build-artifact locks, ghost images, display status; --clean also deletes ghost leftover images\n  \
+                 cargo xtask gc [--apply] [--keep-days N] [--purge-incremental] [--purge-profiles] [--json]  reclaim aged target build/acceptance artifacts (default: report only; --apply deletes; never touches debug/release/evidence)\n  \
                  cargo xtask gate    quality gate: file-lines + pnpm UI verify + fmt --check + clippy -D warnings + tests (= pre-push = CI)\n  \
                  cargo xtask fmt     format all code
                  cargo xtask fixture CASE | diagnose KIND | package [OPTIONS] | install --label ID (--zip PATH | --release)
