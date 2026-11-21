@@ -65,7 +65,7 @@ pub(super) unsafe fn text_formats(
     }
 }
 
-unsafe fn embedded_collection(write: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+pub(super) unsafe fn embedded_collection(write: &IDWriteFactory) -> Option<IDWriteFontCollection> {
     // 内存字体管线横跨两个接口:loader 在 Factory5,FontSetBuilder/集合在 Factory3。
     let loader = write
         .cast::<IDWriteFactory5>()
@@ -192,7 +192,7 @@ pub(super) fn color_a(rgb: u32, a: f32) -> D2D1_COLOR_F {
         a,
     }
 }
-fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: x,
         top: y,

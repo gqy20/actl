@@ -1083,11 +1083,16 @@ CHECK 响应含 `YIELD_BUSY`——Standing 授权仍在、仅输入活跃时返�
 显示层（actl-signal）全部用户可见文案遵循以下规则；新增 reason 枚举必须同步 `ui_text::reason` 映射（交付清单项，缺失即落"需要处理"泛化兜底视为缺陷）：
 
 - **分词**：**核验**=机器动作（verifying→"核验中"、verified→"有核验记录"、"恢复核验未通过"）；**核对**=人的动作（needs_review→"待核对"、指引中的"请核对"）。不混用。
-- **横条后缀约定**："· 可操作"=用户可正常使用桌面；"· 暂勿操作"=正在注入桌面写入。
+- **横条后缀约定**："· 可操作"=用户可正常使用桌面；"· 暂勿操作"=正在注入桌面写入。**后缀只有这两态**——动作指引（"处理后继续"类）不进后缀，归 hover 卡与详情层。
+- **升级 kind 中文词表（单一来源）**：横条短名与详情一句一律引用 `actl_core::escalation` 的 `zh_name`/`zh_detail`（14 类，随 §7.11 分类学维护；显示端不得自造同义词）。reason 先 `classify` 归 kind 后取词；无 kind 的生命周期 reason（start_paused/pause_requested/stop_requested）保留专句。run 级 stop_requested 的详情句不说"解除急停"——两概念刻意区分。
+- **错误码短指引单一来源**：详情层的错误码短指引统一 `ui_text::error_guidance`；障碍长句仍归 `ui_text::obstacle_hint`（读者不同：短指引进详情行，长句进恢复指引）。
 - **复合 reason 前缀族**：popup_pending:\<step\>/ambiguous_target:\<step\>/budget_exhausted:\<子类\> 按前缀匹配给专属文案（"前台有弹窗 · 处理后继续"/"多个候选 · 待指定目标"/预算提示），不用泛化"待核对结果"——这三态的正确动作不是核对结果。
 - **停止族标准句**："旧调用不会自动恢复；可核对后继续此任务，或发起新任务。"——stop_requested/流程已停止各处统一；run 级停止="流程已停止"，执行级="急停已启用"，两概念文案刻意区分。
 - **reason 是纯枚举**：不在 reason 值里拼接提示长句（提示归显示层映射与调用方 hint）。
-- **继续按钮三元规则**：needs_review→"核验并继续"；paused+action_failed→"已修复，重试继续"（点继续会自动重发该步动作）；其余暂停→"检查并继续"。按钮文案说真话，不泛化为单一"继续"。
+- **继续按钮三元规则**：needs_review→"核验并继续"；paused+action_failed→"已修复，重试继续"（点继续会自动重发该步动作）；其余暂停→"检查并继续"。按钮文案说真话，不泛化为单一"继续"；详情窗同词表（stopped 的"核对结果"为专用第四态，限"旧调用不会自动恢复"的核对场景）。
+- **标点与用词**：用户可见中文一律全角标点；"急停"是唯一终止词（无"紧急停止"变体）；"让行"是横条状态词，解释句用"检测到其他输入或授权已过期"。
+- **出卡面板不可逆提示**：授权出卡时显示端本地跑词法危险闸（`decision::dangerous`，与探索/decide 同表）对目标文本判定，命中即追加"⚠ 包含不可逆操作（删除/发送类），建议逐次确认"——零跨进程数据面，协议不变；仅影响提示，不改变授权裁决与让行/急停语义。
+- **出卡面板范式（2026-11-21 弹窗调研：UAC/macOS HIG/Claude Code/TeamViewer/NNg）**：面板主屏工作区内**水平居中、垂直 1/3 偏上**（`centered_origin`，展开/收起/跨屏 DPI 变化均重新居中；NOACTIVATE 不抢焦点；work rect 与面板尺寸的 DPI 域统一待修，见 ROADMAP）。**信息骨架（游标式，条件块存在才占位）**：①身份行（"任务：<任务名>"，小字灰——TeamViewer 的"谁在请求"；无任务名整行隐藏，主问句已说明请求性质）→ ②**主问句**（"允许此流程操作你的桌面吗？"，title 20 DIP 大字——决策=回答问题，UAC/Claude Code 同款）→ ③权限清单（"▪ 代你操作键鼠与剪贴板 / ▪ 切换到 <应用名> 窗口"，TeamViewer 的 requested-permissions 模式；**应用名**按 Windows 惯例取标题尾段——"无标题 - Notepad"→"Notepad"，文档默认名对决策无意义）→ ④风险行（"⚠ 包含不可逆操作（删除/发送类）"，**琥珀色 0xEDB88F**，仅词法闸命中时显示——UAC 横幅色的对应物）→ ⑤**展开态上下文块**（任务编号/目标原文/让行说明，SURFACE 块底衬凸出左缘 12；快捷键提示行已删——热键保留）。**按钮=具体响应**（NNg：动词描述结果；macOS HIG：不用"是/否"）：`[详情] [拒绝] [允许]`，OncePerRun 档主按钮为"本任务总是允许"（Claude Code 三档模式），主按钮 owner-draw 浅蓝实心（D2D 版 hover/pressed 色阶沿用）。**垂直节奏（设计值）**：组内显式间距 8（加行高内含留白 ≈12 视觉）、动作区前 14、底 margin 12；清单悬挂缩进（▪ 挂左缘外 10，文字主体与全面板共用左缘 24——共同左缘锚点，块底衬同策略）；上下文块内 caption 12 号、行距 18。面板高度随内容收缩（裸骨架 158 DIP，身份行 +26 / 风险行 +22 / 展开态 +82）。
 - **英文屏蔽**：执行器返回的英文 envelope message 在横条折叠为"操作未完成，请展开技术详情"，错误码进详情层。
 
 ## 7.6 操作历史与任务归档 v1
@@ -1486,6 +1491,28 @@ v1 边界（如实记录）：空事件会话的草稿 `steps: []` 会被 flow s
 - 契约 golden：record-start/status/stop/worker 的 envelope（duration_ms 剔除后全文比对）；错误侧断言 error.code 与退出码 2。
 
 错误码——PROTOCOL：已存在活跃会话 / 未知 id / 活跃会话歧义（无 --id）/ 非 actl 会话目录形态。INTERNAL：spawn 失败、state.json 超时未现、stop 等待超时（15s）、trace/草稿写失败。worker 钩子失败 → 会话 status `failed` + 原错误码入 state（record-start 已返回的启动成功不回改——异步失败由 record-status 如实暴露）。
+
+## 7.11 升级判定契约（何时该人工介入）
+
+「何时该人工介入」在协议上分三层，互不越界：**授权层**（要不要真人点一次，二值确定性，见 §7.5.2/§7.5.4）、**护栏层**（机械上能不能动，客观事实检测——信任不修复物理世界，拒绝不因任何判断而放宽）、**升级层**（这次失败值不值得惊动人）。本节只定义第三层。
+
+**分类学**（`actl-core::escalation::EscalationKind`，14 类）：观察类 `observation_transient` / `observation_incomplete` / `target_identity` / `target_ambiguous`；写侧类 `uncertain_write` / `verification_failed` / `precondition_failed`；人机边界类 `human_checkpoint` / `consent_required` / `consent_denied` / `unknown_popup` / `permission_required`；预算僵局类 `budget_exhausted` / `semantic_stalemate`。终止与让行（`stop_requested`/`pause_requested`）不是升级，不入分类学——混入会稀释校准语料。reason → kind 的映射表属契约（`crates/actl-core/tests/golden/escalation_policy.json`），全表见 [85](85-escalation-taxonomy.md)。
+
+**处置集**（`Disposition`，四项对所有 kind 恒可见）：`escalate_to_human` / `machine_retry` / `observe_more` / `abort`。每项携带 `preconditions`（只读步 / 有界恢复预算 / 后置条件谓词 / 墙钟预算）与 `duplicate_risk`（重试可能重复副作用）。**判定只提议，执行器才准许**——处置项的条件与风险随项披露，由执行器按既有不变量裁决（只读步才自动重试、`uncertain` 写步须显式 `--retry-step`、写步失败即置 `Uncertain`），判定层不新开任何执行路径。
+
+**判定卡**（`EscalationCard`，≤4 KiB）：`card_id` 为 (run_id, step_id, kind, attempt) 的确定性指纹（FNV-1a 双通道 128 位，与信任集指纹同一实现），是语料 join 键；含 `options`（合法处置集）、`consent`（授权档位建议）、`declared_escalates`（计划声明是否惊动人）。
+
+**授权建议**（`ConsentAdvice`）：只给档位建议（`expiring` / `once_per_run` / `standing` / `trust_fingerprint`）与理由，**类型层面不存在授予能力**——实际授予仍只能由显示端 UI 写信任集与预授权，agent 不得代开、不得绕过或伪造授予。
+
+**升级事件流水**：`%LOCALAPPDATA%\actl\flows/<id>/escalations.jsonl`，append-only，每行一条判定卡（附 `ts_ms`）；内容最小化（无屏幕文本/窗口标题/按键），上限 256 行——到达上限停止追加并如实报告，不静默截断。引擎在每个交回人的升级点落一条（检查点 / 前置失败 / 弹层门禁 / 交接被拒 / 歧义候选 / 写步失败 / 后置未兑现 / 探索预算与僵局）。
+
+**读出面（人读三行 + detail 折叠）**：`actl flow-status --id <run>` 的 `data.escalation` 顶层只有三个问题各一行——`what`（发生了什么）/`choices`（能做什么,含风险标注）/`grant`（要不要授权,只读步为 null）；机器字段（卡本体）整体收进 `detail` 供 agent 与校准语料按 `card_id` join，一个不少。中文摘要由 `escalation::zh_summary` 从卡确定性生成（与显示端 `zh_name`/`zh_detail` 同源），原始 `reason` 字符串保持不变，既有消费者不受影响。
+
+**升级判定咨询**（`actl decide` 的升级判定卡形态，`--card <升级判定卡.json>`）：判别式决策模型在四个处置里选一个或弃权，**纯咨询——不执行、不授权、不改流程状态**。选项集、执行前置条件与重复副作用风险随卡同行（模型看到的是完整事实，不是裁剪过的处置名）；答录进审计行（`responder=escalation`），离线校准语料按 `card_id` join。提问构造在 `actl-core::systemone`（协议层单一实现）——语料标签与在线咨询问的是同一道题。判定纪律与决策卡同源：`none` 强制入选项、幻觉拒绝（`choice_not_offered`）、置信 0.5 与领先裕度 0.3 双门槛。
+
+**离线校准**（`cargo xtask escalate-calibrate`）：扫描升级事件流水 + run 存档 + 人机交接时间线，产出确定性标签（`resolved_by_human` / `machine_recovered` / `abandoned` / `still_open`）、接管延迟分桶与覆盖面，并可导出语料（`--corpus`）与 System One 请求体（`--requests`）供打标。工具零网络——ground truth 全部由落盘事实推导，模型打标走 decide 通道。指标为判定模型与默认策略（一律惊动人）在「本可以不惊动人」这一类上的混淆矩阵与 P/R/F1。
+
+**默认行为零变更**：本节落地的是「可审计的分类 + 语料」与「离线咨询与校准」，判定层在线提议处置不在本轮范围。
 
 ## 8. 里程碑
 

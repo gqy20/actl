@@ -1,16 +1,16 @@
 //! decide 的 front-report 判读咨询形态(popup 门禁的判读辅助):family 分类 +
 //! blocking 概率并行一问(System One 多问题原生形态)。纯咨询不执行——处置
 //! 仍归白名单与 unknown 上抛纪律。file-lines 门禁(>1500 拒绝线)从 decide.rs
-//! 拆出;共享类型/Provider/防注入行经 super 复用(父模块私有项对子模块可见)。
+//! 拆出;Decision/Provider 经 super 复用(父模块私有项对子模块可见),
+//! 线格式与防注入行取自 actl-core::systemone(协议层单一实现)。
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use actl_core::systemone::{SystemOneRequest, UNTRUSTED_NOTICE, WireQuestion};
 use actl_core::{CtlError, ErrorCode};
 
-use super::{
-    Decision, Provider, SystemOneRequest, UNTRUSTED_NOTICE, WireQuestion, provider_unavailable,
-};
+use super::{Decision, Provider, provider_unavailable};
 
 /// front-report 咨询输入:引导层表面已渲染为有界 state 行,front_clear
 /// 时短路免问(诚实「无引导层」不是模型问题)。InputForm 的 Debug 派生

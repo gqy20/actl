@@ -61,7 +61,33 @@ pub fn reason(reason: &str) -> &'static str {
         "observation_failed" => "暂时无法观察界面；请确认应用状态后继续。",
         "goal_check_failed" => "目标核验本身出错，请查看技术详情。",
         "no_candidates" => "没有可执行的候选；请核对起点或放宽条件后重新运行。",
+        // 以下为 escalation 分类学收录、此前落兜底的 reason(§7.5.5:
+        // 新增 reason 必须同步本映射,落兜底视为缺陷)。
+        "spec_rejected" => "目标描述无法执行；请核对任务描述后重试。",
+        "section_failure" => "该节已隔离；后续步骤继续执行，被跳过的部分请单独核对。",
+        "target_identity_changed" | "target_disabled" => {
+            "目标元素已变化或不可用；请重新定位后继续。"
+        }
+        "companion_unresponsive" => "显示端未响应；请检查 actl 显示进程后重试。",
+        "handoff_panel_unavailable" => "授权面板暂不可用；请重启显示端后重新发起。",
         _ => "需要处理，请查看技术详情。",
+    }
+}
+
+/// 错误码 → 短指引(P3 词表收敛:此前 model.rs 内嵌一套、本文件
+/// obstacle_hint 一套,NOT_FOUND 三处三版本;现在短指引单处维护,
+/// 障碍长句仍归 obstacle_hint)。
+pub fn error_guidance(code: &str) -> &'static str {
+    match code {
+        "STALE_REF" => "重新读取界面后再试",
+        "NOT_FOUND" => "确认目标已打开或已渲染",
+        "AMBIGUOUS" => "需要指定具体操作对象",
+        "PERM_DENIED" => "检查窗口焦点与权限",
+        "NOT_ACTIONABLE" => "检查窗口与显示状态",
+        "TIMEOUT" => "确认应用已就绪",
+        "ASSERTION_FAILED" => "结果未确认，请先核对",
+        "ABORTED" => "已中断，请先核对已完成操作",
+        _ => "查看操作记录以了解原因",
     }
 }
 /// 按错误码给"障碍提示"——把常见的失败原因翻译成用户可以在应用里核实的

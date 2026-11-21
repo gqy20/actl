@@ -651,9 +651,9 @@ unsafe fn menu(hwnd: HWND) {
         }
     });
     lines.push(if paths.preauthorized() {
-        "预授权: 开（关）".into()
+        "预授权：开（关）".into()
     } else {
-        "预授权: 关（开）".into()
+        "预授权：关（开）".into()
     });
     if let Some((_, resume)) = &action {
         lines.push(if *resume { "继续" } else { "暂停" }.into());
@@ -964,7 +964,7 @@ fn relative_time(ms: u64) -> String {
     if secs < 60 {
         format!("{secs}秒前")
     } else if secs < 3600 {
-        format!("{}分钟前", secs / 60)
+        format!("{} 分钟前", secs / 60)
     } else {
         format!("{}小时前", secs / 3600)
     }

@@ -12,6 +12,7 @@ fn execute(args: &[String]) -> Result<Value> {
                 .ok_or_else(|| CtlError::protocol("missing kind"))?;
             actl_devtools::timing::run(kind, &Args::parse(&args[2..])?)
         }
+        Some("escalate-calibrate") => actl_devtools::escalate::run(&Args::parse(&args[1..])?),
         Some("fixture" | "diagnose") => {
             let kind = args
                 .get(1)
@@ -24,7 +25,7 @@ fn execute(args: &[String]) -> Result<Value> {
             }
         }
         _ => Err(CtlError::protocol(
-            "expected package, regress, timing KIND, fixture CASE, or diagnose KIND",
+            "expected package, regress, timing KIND, fixture CASE, diagnose KIND, or escalate-calibrate",
         )),
     }
 }
@@ -32,7 +33,7 @@ fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|s| s == "--help") {
         println!(
-            "Usage: cargo xtask fixture CASE | diagnose KIND | regress | timing KIND | package [OPTIONS] | install --label ID (--zip PATH | --release) [--home DIR]\nOptions: --actl PATH --output NEW_DIRECTORY; regress --list --suite SUITE --case ID --unattended; timing profile|sweep (interactive desktop, plain-call latency); install links the release layout into ~/.local (bin hardlinks + current junction + skills junctions, no admin)\nExample: cargo xtask regress --list; cargo xtask timing sweep; cargo xtask install --label v0.2.3 --zip dist/actl-0.2.3.zip\nErrors: PROTOCOL invalid arguments; ASSERTION_FAILED failed verification; NOT_ACTIONABLE preflight blocked (locked desktop / existing Notepad); INTERNAL capture failure"
+            "Usage: cargo xtask fixture CASE | diagnose KIND | escalate-calibrate | regress | timing KIND | package [OPTIONS] | install --label ID (--zip PATH | --release) [--home DIR]\nOptions: --actl PATH --output NEW_DIRECTORY; regress --list --suite SUITE --case ID --unattended; timing profile|sweep (interactive desktop, plain-call latency); install links the release layout into ~/.local (bin hardlinks + current junction + skills junctions, no admin)\nExample: cargo xtask regress --list; cargo xtask timing sweep; cargo xtask install --label v0.2.3 --zip dist/actl-0.2.3.zip\nescalate-calibrate: offline calibration corpus for the escalation taxonomy (--root DIR --corpus FILE --requests FILE --report FILE); Errors: PROTOCOL invalid arguments; ASSERTION_FAILED failed verification; NOT_ACTIONABLE preflight blocked (locked desktop / existing Notepad); INTERNAL capture failure"
         );
         return std::process::ExitCode::SUCCESS;
     }

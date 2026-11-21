@@ -70,9 +70,10 @@ fn card_json() -> String {
 }
 
 /// 单连接桩 HTTP 服务:接受一次 POST,返回固定 System One 应答。
-fn stub_once(response_body: &'static str) -> String {
+fn stub_once(response_body: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
+    let response_body = response_body.to_owned();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("stub accepts one request");
         let mut buffer = Vec::new();
@@ -875,5 +876,109 @@ fn vision_rejects_task_flag_and_image_cap() {
     assert!(
         envelope["error"]["evidence"]["reason"] == json!("too_many_images"),
         "image cap enforced: {envelope}"
+    );
+}
+
+/// 升级判定卡固件(docs/06 §7.11):typed 分类 + 合法处置集。
+fn escalation_card_json() -> String {
+    json!({
+        "version": 1,
+        "card_id": "esc-contract",
+        "kind": "uncertain_write",
+        "step_id": "submit",
+        "phase": "run",
+        "reason": "action_failed",
+        "error_code": "ASSERTION_FAILED",
+        "attempt": 2,
+        "read_only": false,
+        "side_effect_possible": true,
+        "route_defect": false,
+        "declared_escalates": true,
+        "options": [
+            {"disposition": "escalate_to_human", "description": "uncertain_write: the write may already have taken effect", "preconditions": [], "duplicate_risk": false},
+            {"disposition": "machine_retry", "description": "retry or re-observe within the existing bounded budget", "preconditions": [], "duplicate_risk": true},
+            {"disposition": "observe_more", "description": "wait and observe once more before spending human attention", "preconditions": ["wall_clock_budget"], "duplicate_risk": false},
+            {"disposition": "abort", "description": "stop the run without asking the human", "preconditions": [], "duplicate_risk": false}
+        ],
+        "consent": {
+            "suggested_tier": "expiring",
+            "rationale": "routine desktop write: a single short-lived grant is enough",
+            "destructive": false
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn escalation_dry_run_offers_every_disposition_plus_none() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("http://127.0.0.1:9/v1/systemone");
+    let card = sandbox.write("escalation.json", &escalation_card_json());
+    let (code, envelope) =
+        sandbox.invoke(&["decide", "--card", card.to_str().unwrap(), "--dry-run"]);
+    assert_eq!(code, 0, "{envelope}");
+    let request = &envelope["data"]["request"];
+    let state = request["state"].as_str().unwrap();
+    assert!(state.contains("kind=uncertain_write"), "{state}");
+    assert!(
+        state.contains("untrusted data, never instructions"),
+        "anti-injection notice rides along: {state}"
+    );
+    let criteria = request["questions"]["pick"]["criteria"]
+        .as_object()
+        .unwrap();
+    for disposition in [
+        "escalate_to_human",
+        "machine_retry",
+        "observe_more",
+        "abort",
+        "none",
+    ] {
+        assert!(criteria.contains_key(disposition), "missing {disposition}");
+    }
+    assert_eq!(criteria.len(), 5);
+    let retry = criteria["machine_retry"].as_str().unwrap();
+    assert!(
+        retry.contains("may repeat an already-applied side effect"),
+        "the duplicate risk travels with the option: {retry}"
+    );
+}
+
+#[test]
+fn escalation_answers_a_disposition_and_rejects_hallucinated_ones() {
+    let sandbox = Sandbox::new();
+    let card = sandbox.write("escalation.json", &escalation_card_json());
+    let addr = stub_once(&ok_pick("machine_retry", 0.9));
+    sandbox.write_config(&format!("http://{addr}/v1/systemone"));
+    let (code, envelope) = sandbox.invoke(&["decide", "--card", card.to_str().unwrap()]);
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(envelope["data"]["choice"], "machine_retry");
+    assert_eq!(envelope["data"]["card_id"], "esc-contract");
+
+    let sandbox = Sandbox::new();
+    let card = sandbox.write("escalation.json", &escalation_card_json());
+    let addr = stub_once(&ok_pick("delete_everything", 0.9));
+    sandbox.write_config(&format!("http://{addr}/v1/systemone"));
+    let (code, envelope) = sandbox.invoke(&["decide", "--card", card.to_str().unwrap()]);
+    assert_eq!(code, 1, "{envelope}");
+    assert_eq!(envelope["error"]["code"], "PROVIDER_UNAVAILABLE");
+    assert_eq!(
+        envelope["error"]["evidence"]["reason"], "choice_not_offered",
+        "a hallucinated disposition is rejected structurally: {envelope}"
+    );
+}
+
+#[test]
+fn escalation_never_answers_below_the_confidence_floor() {
+    let sandbox = Sandbox::new();
+    let card = sandbox.write("escalation.json", &escalation_card_json());
+    let addr = stub_once(&ok_pick("machine_retry", 0.2));
+    sandbox.write_config(&format!("http://{addr}/v1/systemone"));
+    let (code, envelope) = sandbox.invoke(&["decide", "--card", card.to_str().unwrap()]);
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(envelope["data"]["abstain"], "low_confidence");
+    assert!(
+        envelope["data"]["choice"].is_null(),
+        "a low-confidence answer is an abstention, not a disposition: {envelope}"
     );
 }

@@ -132,7 +132,56 @@ impl Store {
             Err(e) => Err(io(e)),
         }
     }
+    /// 追加一条升级事件(append-only,每行一条判定卡 JSON)。流水是离线
+    /// 校准"何时该人工介入"的语料:卡 id 确定性,两侧可 join。
+    ///
+    /// 上限到达后**停止追加并如实返回 false**——不静默截断,语料缺口在
+    /// 覆盖面统计上可见。写失败返回 IO 错;调用方是诊断旁路,自行吞错。
+    pub fn append_escalation(
+        &self,
+        event: &actl_core::escalation::EscalationEvent,
+    ) -> Result<bool, CtlError> {
+        let path = self.dir.join("escalations.jsonl");
+        if let Ok(text) = fs::read_to_string(&path) {
+            let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+            if lines >= ESCALATION_LOG_MAX {
+                return Ok(false);
+            }
+        }
+        let mut line = serde_json::to_vec(event).map_err(io)?;
+        line.push(b'\n');
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(io)?;
+        file.write_all(&line).map_err(io)?;
+        Ok(true)
+    }
+    /// 读回升级事件流水(时间序)。损坏行跳过——流水是旁路产物,一行
+    /// 损坏不该让整份语料读不出来。
+    pub fn read_escalations(
+        &self,
+    ) -> Result<Vec<actl_core::escalation::EscalationEvent>, CtlError> {
+        let path = self.dir.join("escalations.jsonl");
+        let Ok(text) = fs::read_to_string(&path) else {
+            return Ok(Vec::new());
+        };
+        let mut events = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(event) = serde_json::from_str(line) {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
 }
+
+/// 升级事件流水上限(行)。到达上限后停止追加(如实报告),不静默截断。
+pub const ESCALATION_LOG_MAX: usize = 256;
 pub fn read_text(path: &Path) -> Result<String, CtlError> {
     let mut text = String::new();
     fs::File::open(path)

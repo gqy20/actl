@@ -120,9 +120,11 @@ pub unsafe fn fonts(hwnd: HWND, dpi: u32, ids: &[i32]) {
     for &id in ids {
         if let Ok(child) = GetDlgItem(Some(hwnd), id) {
             let font = match id {
-                102 => fonts.title,
+                108 => fonts.title,
+                102 if task_panel => fonts.title,
                 103 if task_panel => fonts.result,
-                103..=105 => fonts.caption,
+                102 | 110 => fonts.caption,
+                105 => fonts.caption,
                 _ => fonts.body,
             };
             SendMessageW(
@@ -228,11 +230,11 @@ pub unsafe fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             SetTextColor(
                 dc,
                 rgb(match id {
-                    101 => 0xEDB88F,
+                    101 | 109 => 0xEDB88F,
                     102 if task_panel => 0xC6CED4,
                     103 if task_panel => TEXT,
                     100 | 106 | 107 if task_panel => MUTED,
-                    103..=105 => MUTED,
+                    102 | 105 | 110 => MUTED,
                     _ => TEXT,
                 }),
             );

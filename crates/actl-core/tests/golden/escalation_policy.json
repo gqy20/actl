@@ -1,0 +1,677 @@
+{
+  "classify": [
+    {
+      "kind": "uncertain_write",
+      "read_only": false,
+      "reason": "result_unconfirmed"
+    },
+    {
+      "kind": "verification_failed",
+      "read_only": false,
+      "reason": "result_observation_failed"
+    },
+    {
+      "kind": "verification_failed",
+      "read_only": false,
+      "reason": "verification_failed"
+    },
+    {
+      "kind": "uncertain_write",
+      "read_only": false,
+      "reason": "action_failed"
+    },
+    {
+      "kind": "observation_transient",
+      "read_only": true,
+      "reason": "action_failed"
+    },
+    {
+      "kind": "verification_failed",
+      "read_only": false,
+      "reason": "section_failure:step-2"
+    },
+    {
+      "kind": "human_checkpoint",
+      "read_only": false,
+      "reason": "checkpoint"
+    },
+    {
+      "kind": "consent_required",
+      "read_only": false,
+      "reason": "handoff_pending"
+    },
+    {
+      "kind": "consent_denied",
+      "read_only": false,
+      "reason": "human_takeover_or_grant_expired"
+    },
+    {
+      "kind": "consent_denied",
+      "read_only": false,
+      "reason": "user_deferred"
+    },
+    {
+      "kind": "consent_denied",
+      "read_only": false,
+      "reason": "user_paused"
+    },
+    {
+      "kind": "consent_denied",
+      "read_only": false,
+      "reason": "input_monitor_unavailable"
+    },
+    {
+      "kind": "consent_denied",
+      "read_only": false,
+      "reason": "handoff_panel_unavailable"
+    },
+    {
+      "kind": "consent_denied",
+      "read_only": false,
+      "reason": "companion_missing"
+    },
+    {
+      "kind": "unknown_popup",
+      "read_only": false,
+      "reason": "popup_pending:step-3"
+    },
+    {
+      "kind": "target_ambiguous",
+      "read_only": false,
+      "reason": "ambiguous_target:step-1"
+    },
+    {
+      "kind": "target_identity",
+      "read_only": false,
+      "reason": "target_identity_changed"
+    },
+    {
+      "kind": "target_identity",
+      "read_only": false,
+      "reason": "target_disabled"
+    },
+    {
+      "kind": "observation_transient",
+      "read_only": true,
+      "reason": "observation_failed"
+    },
+    {
+      "kind": "observation_incomplete",
+      "read_only": true,
+      "reason": "observation_incomplete"
+    },
+    {
+      "kind": "observation_incomplete",
+      "read_only": true,
+      "reason": "virtualized_probe_rejected"
+    },
+    {
+      "kind": "observation_incomplete",
+      "read_only": true,
+      "reason": "pattern_unsupported"
+    },
+    {
+      "kind": "observation_incomplete",
+      "read_only": true,
+      "reason": "condition_observation_failed"
+    },
+    {
+      "kind": "precondition_failed",
+      "read_only": true,
+      "reason": "output_freshness_failed"
+    },
+    {
+      "kind": "precondition_failed",
+      "read_only": true,
+      "reason": "precondition_failed"
+    },
+    {
+      "kind": "budget_exhausted",
+      "read_only": true,
+      "reason": "budget_exhausted:wall"
+    },
+    {
+      "kind": "budget_exhausted",
+      "read_only": true,
+      "reason": "budget_exhausted:actions"
+    },
+    {
+      "kind": "budget_exhausted",
+      "read_only": true,
+      "reason": "budget_exhausted:decisions"
+    },
+    {
+      "kind": "semantic_stalemate",
+      "read_only": true,
+      "reason": "decision_pending"
+    },
+    {
+      "kind": "semantic_stalemate",
+      "read_only": true,
+      "reason": "spec_rejected"
+    },
+    {
+      "kind": "semantic_stalemate",
+      "read_only": true,
+      "reason": "no_candidates"
+    },
+    {
+      "kind": "verification_failed",
+      "read_only": true,
+      "reason": "goal_check_failed"
+    },
+    {
+      "kind": "verification_failed",
+      "read_only": false,
+      "reason": "verification_failed;route_defect_suspected"
+    },
+    {
+      "kind": "uncertain_write",
+      "read_only": false,
+      "reason": "result_unconfirmed;route_defect_suspected"
+    },
+    {
+      "kind": "observation_transient",
+      "read_only": true,
+      "reason": ""
+    },
+    {
+      "kind": "target_ambiguous",
+      "read_only": true,
+      "reason": ""
+    },
+    {
+      "kind": "verification_failed",
+      "read_only": true,
+      "reason": ""
+    },
+    {
+      "kind": "permission_required",
+      "read_only": false,
+      "reason": ""
+    },
+    {
+      "kind": "target_identity",
+      "read_only": true,
+      "reason": ""
+    },
+    {
+      "kind": null,
+      "read_only": true,
+      "reason": ""
+    },
+    {
+      "kind": null,
+      "read_only": false,
+      "reason": ""
+    },
+    {
+      "kind": null,
+      "read_only": false,
+      "reason": ""
+    },
+    {
+      "kind": null,
+      "read_only": false,
+      "reason": "stop_requested"
+    },
+    {
+      "kind": null,
+      "read_only": false,
+      "reason": "pause_requested"
+    }
+  ],
+  "kinds": [
+    {
+      "duplicate_risk": false,
+      "kind": "observation_transient",
+      "rationale": "observation channel returned a transient failure"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "observation_incomplete",
+      "rationale": "observation was incomplete or rejected"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "target_identity",
+      "rationale": "target identity changed or the target is disabled"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "target_ambiguous",
+      "rationale": "the selector matched more than one element"
+    },
+    {
+      "duplicate_risk": true,
+      "kind": "uncertain_write",
+      "rationale": "the write may already have taken effect"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "verification_failed",
+      "rationale": "the expected state did not materialize"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "precondition_failed",
+      "rationale": "a precondition did not hold"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "human_checkpoint",
+      "rationale": "the plan asked for a human checkpoint"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "consent_required",
+      "rationale": "desktop write needs an explicit human grant"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "consent_denied",
+      "rationale": "the human grant was refused, deferred or revoked"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "unknown_popup",
+      "rationale": "an unknown popup is covering the target"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "permission_required",
+      "rationale": "the target runs at a higher integrity level"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "budget_exhausted",
+      "rationale": "the run budget is exhausted"
+    },
+    {
+      "duplicate_risk": false,
+      "kind": "semantic_stalemate",
+      "rationale": "no executable candidate remains"
+    }
+  ],
+  "options": [
+    {
+      "kind": "observation_transient",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "observation_incomplete",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "target_identity",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "target_ambiguous",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "uncertain_write",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "verification_failed",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "precondition_failed",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "human_checkpoint",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "consent_required",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "consent_denied",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "unknown_popup",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "permission_required",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "budget_exhausted",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    },
+    {
+      "kind": "semantic_stalemate",
+      "write": [
+        {
+          "disposition": "escalate_to_human",
+          "duplicate_risk": false,
+          "preconditions": []
+        },
+        {
+          "disposition": "machine_retry",
+          "duplicate_risk": true,
+          "preconditions": []
+        },
+        {
+          "disposition": "observe_more",
+          "duplicate_risk": false,
+          "preconditions": [
+            "wall_clock_budget"
+          ]
+        },
+        {
+          "disposition": "abort",
+          "duplicate_risk": false,
+          "preconditions": []
+        }
+      ]
+    }
+  ],
+  "version": 1
+}

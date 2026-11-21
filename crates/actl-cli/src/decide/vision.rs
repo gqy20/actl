@@ -11,13 +11,11 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use actl_core::systemone::{SystemOneRequest, UNTRUSTED_NOTICE, WireQuestion};
 use actl_core::{CtlError, ErrorCode};
 use serde::Deserialize;
 
-use super::{
-    Decision, MIN_LEAD_MARGIN, Provider, SystemOneRequest, UNTRUSTED_NOTICE, WireQuestion,
-    provider_unavailable,
-};
+use super::{Decision, MIN_LEAD_MARGIN, Provider, provider_unavailable};
 
 /// 单请求图像上限(多区域裁剪的并行形态;实测双图双题单前向可用)。
 const MAX_IMAGES: usize = 4;

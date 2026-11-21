@@ -89,6 +89,7 @@
 - [77 · 探索模式 S2 真机验收](77-exploration-s2-acceptance.md)：S2/S3/L2/P3 验收、跨窗链攻坚三连修正与 ref 绑定链路收官。
 - [79 · Quicker 录制调研与 agent 在环体系](79-quicker-recording-research.md)：Quicker 一方录制形态与社区痛点；录制双产物、agent 改写层与回写汇合层设计。
 - [80 · GUI 录制真机验收（注入轨）](80-record-acceptance.md)：四轮注入轨验收、四个真机发现（DPI 口径/LLKHF 位/Text 回退/读回竞态）与修复验证；人工演示轨待用户在场。
+- [85 · 升级判定分类学与校准](85-escalation-taxonomy.md)：「何时该人工介入」的 14 类分类学、处置集与授权建议；升级事件流水与离线校准口径。
 
 
 ## 发布包与技能说明

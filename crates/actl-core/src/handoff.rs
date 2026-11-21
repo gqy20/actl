@@ -469,9 +469,14 @@ mod tests {
 /// 冻结计划指纹:规范化 JSON → FNV-1a 双通道 128 位。非密码学(非对抗场景:
 /// 用户自己的模板变更检测);serde_json 的 BTreeMap 保证键序确定。
 pub fn plan_fingerprint(value: &serde_json::Value) -> String {
-    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    fingerprint_bytes(&serde_json::to_vec(value).unwrap_or_default())
+}
+
+/// 字节级 FNV-1a 双通道 128 位指纹:信任集(计划指纹)与升级判定卡
+/// (升级点卡 id)共用同一哈希实现,不重复第二份。
+pub fn fingerprint_bytes(bytes: &[u8]) -> String {
     let (mut h1, mut h2) = (0xcbf2_9ce4_8422_2325u64, 0x9e37_79b9_7f4a_7c15u64);
-    for &b in &bytes {
+    for &b in bytes {
         h1 = (h1 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
         h2 = (h2 ^ u64::from(b).rotate_left(7)).wrapping_mul(0x0000_0100_0000_01b3);
     }

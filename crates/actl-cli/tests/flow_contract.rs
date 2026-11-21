@@ -551,6 +551,45 @@ fn flow_status_flags_stale_template_after_freeze() {
 }
 
 #[test]
+fn flow_status_reports_the_typed_escalation_of_a_pause_point() {
+    // 升级判定(何时该人工介入):flow-status 报 typed 分类 + 合法处置集,
+    // 原始 reason 字符串保持不变——既有消费者不受影响。
+    let s = Sandbox::new();
+    let file = s.file(SIMPLE);
+    let (code, result) = s.invoke(&["flow-run", "--file", &file, "--id", "escalation"]);
+    assert_eq!(code, 0, "{result}");
+    let (code, result) = s.invoke(&["flow-status", "--id", "escalation"]);
+    assert_eq!(code, 0, "{result}");
+    // 人读三行(what/choices/grant 一行答一个问题),机器面折叠进 detail。
+    let escalation = &result["data"]["escalation"];
+    assert_eq!(
+        escalation["what"], "流程在此要求人工核对后再继续。",
+        "{result}"
+    );
+    assert!(
+        escalation["choices"]
+            .as_str()
+            .expect("choices")
+            .contains("就此停止"),
+        "{result}"
+    );
+    assert!(
+        escalation["grant"].is_null(),
+        "a read-only checkpoint needs no grant: {result}"
+    );
+    let detail = &escalation["detail"];
+    assert_eq!(detail["kind"], "human_checkpoint", "{result}");
+    assert_eq!(detail["reason"], "checkpoint", "{result}");
+    assert_eq!(
+        detail["declared_escalates"], true,
+        "the plan pauses for a human: {result}"
+    );
+    let options = detail["options"].as_array().expect("option set");
+    assert_eq!(options.len(), 4, "{result}");
+    assert_eq!(options[0]["disposition"], "escalate_to_human");
+}
+
+#[test]
 fn data_output_persists_across_cli_resume_and_revalidates_bound_args() {
     let s = Sandbox::new();
     let file = s.file("version: 1\nname: Bind\nsteps:\n - id: source\n   title: Read\n   run: {command: status}\n   outputs: {os: {pointer: /os, type: string}}\n - id: sink\n   title: Read again\n   run: {command: wait, args: [--window, ACTL-ABSENT, --timeout, '1'], bind: {'3': source.os}}\n");

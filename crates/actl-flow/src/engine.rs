@@ -1,4 +1,4 @@
-use crate::{Failure, Invocation, Plan, PopupHandler, Retry, store::Store};
+use crate::{Failure, Invocation, Plan, PopupHandler, Retry, Step, store::Store};
 use actl_core::{CtlError, ErrorCode};
 use serde::{Deserialize, Serialize};
 
@@ -291,6 +291,11 @@ pub trait Host {
     /// UIA 快照等取证。只读诊断,失败不得影响流程走向;实现自行吞错并限频。
     /// call 携带失败的调用(含其 --app 上下文)供定向取证;bind 失败无调用。
     fn capture_failure(&mut self, _step_id: &str, _phase: &str, _call: Option<&Invocation>) {}
+    /// 升级事件留痕钩子(默认无操作):引擎在每个"交回人"的升级点记一条
+    /// typed 事件(分类学见 actl-core::escalation),实现方落盘成流水,
+    /// 供离线校准"何时该人工介入"。只读旁路,失败不得影响流程走向;
+    /// 实现自行吞错并限频。
+    fn record_escalation(&mut self, _event: &actl_core::escalation::EscalationEvent) {}
     fn sleep_ms(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
@@ -435,6 +440,100 @@ fn failure_reason(base: &str, run: &Run, index: usize) -> String {
     } else {
         base.to_owned()
     }
+}
+
+/// 升级点描述:把相位/reason/错误码/声明策略收成一体(调用点保持简洁)。
+struct EscalationPoint<'a> {
+    phase: &'a str,
+    reason: &'a str,
+    code: Option<ErrorCode>,
+    /// 计划声明的处置是否惊动人(默认惊动人——pause 类升级点)。
+    declared_escalates: bool,
+}
+
+impl<'a> EscalationPoint<'a> {
+    fn new(phase: &'a str, reason: &'a str) -> Self {
+        Self {
+            phase,
+            reason,
+            code: None,
+            declared_escalates: true,
+        }
+    }
+    fn with_code(mut self, code: ErrorCode) -> Self {
+        self.code = Some(code);
+        self
+    }
+    fn with_declared(mut self, escalates: bool) -> Self {
+        self.declared_escalates = escalates;
+        self
+    }
+}
+
+/// 升级事件留痕(旁路):把"交回人"的升级点收敛成 typed 事件
+/// (actl-core::escalation 分类学),供离线校准语料。
+///
+/// 未知 reason 一律跳过——非升级面(终止/让行)不得混进语料,否则
+/// 校准出来的"该不该惊动人"会被生命周期终点稀释。诊断旁路永不
+/// 影响流程走向:建卡失败、宿主落盘失败都只跳过留痕。
+fn note_escalation(
+    host: &mut impl Host,
+    run: &Run,
+    step: &Step,
+    index: usize,
+    point: EscalationPoint<'_>,
+) {
+    let EscalationPoint {
+        phase,
+        reason,
+        code,
+        declared_escalates,
+    } = point;
+    let read_only = host.read_only(&step.run);
+    let Some(kind) = actl_core::escalation::classify(reason, code, read_only) else {
+        return;
+    };
+    let ctx = actl_core::escalation::StepContext {
+        read_only,
+        side_effect_possible: !read_only,
+        // 破坏性判据属应用知识(pack),流程层不可知——按 false 记,
+        // 授权建议因此落在最短档(= 今天的行为)。
+        destructive: false,
+        recovery_budget_remaining: recovery_budget_left(step, run, index),
+        verify_predicate: step.verify.is_some(),
+        wall_clock_budget_remaining: true,
+    };
+    let card = match actl_core::escalation::build_card(&actl_core::escalation::CardInput {
+        run_id: &run.id,
+        step_id: &step.id,
+        phase,
+        kind,
+        reason,
+        error_code: code,
+        attempt: run.steps[index].attempts,
+        ctx,
+        declared_escalates,
+        route_defect: crate::route_defect(&run.steps[index]),
+    }) {
+        Ok(card) => card,
+        Err(_) => return,
+    };
+    let event = actl_core::escalation::EscalationEvent::from_card(&card, host.now_ms());
+    host.record_escalation(&event);
+}
+
+/// 有界恢复预算是否仍有余额(声明了 recovery 且未用尽)。
+fn recovery_budget_left(step: &Step, run: &Run, index: usize) -> bool {
+    let Some(policy) = step.recovery.as_ref() else {
+        return false;
+    };
+    let used = run
+        .steps
+        .get(index)
+        .and_then(|record| record.recovery.as_ref())
+        .map(|progress| progress.retries)
+        .unwrap_or(0);
+    used < policy.max_retries
 }
 /// Host must hold both execution locks; resumption never changes the saved plan.
 /// `pick` = `flow-resume --pick @eN`(运行时候选纠正,docs/63):校验 ref 属于
@@ -766,16 +865,20 @@ pub(crate) fn execute_inner(
                     continue;
                 }
                 run.status = Status::NeedsReview;
-                run.reason = Some(failure_reason(
-                    // 纯枚举:提示语归显示层/调用方 hint,不在 reason 里拼长句
-                    if replay_confirmed {
-                        "result_unconfirmed"
-                    } else {
-                        "result_observation_failed"
-                    },
+                let result_reason = if replay_confirmed {
+                    "result_unconfirmed"
+                } else {
+                    "result_observation_failed"
+                };
+                run.reason = Some(failure_reason(result_reason, run, i));
+                note_escalation(
+                    host,
                     run,
+                    &step,
                     i,
-                ));
+                    EscalationPoint::new("verify", result_reason)
+                        .with_code(run.steps[i].error_code.unwrap_or(ErrorCode::Internal)),
+                );
                 run.save(store, host)?;
                 return Ok(());
             }
@@ -784,6 +887,13 @@ pub(crate) fn execute_inner(
             run.steps[i].checkpoint_passed = true;
             run.status = Status::Paused;
             run.reason = Some("checkpoint".into());
+            note_escalation(
+                host,
+                run,
+                &step,
+                i,
+                EscalationPoint::new("run", "checkpoint"),
+            );
             run.save(store, host)?;
             return Ok(());
         }
@@ -807,6 +917,13 @@ pub(crate) fn execute_inner(
             }
             run.status = Status::Paused;
             run.reason = Some("precondition_failed".into());
+            note_escalation(
+                host,
+                run,
+                &step,
+                i,
+                EscalationPoint::new("before", "precondition_failed").with_code(error.code),
+            );
             run.save(store, host)?;
             return Ok(());
         }
@@ -882,7 +999,15 @@ pub(crate) fn execute_inner(
                 && !popup_gate(plan, &step, host, &app, &layer)?
             {
                 run.status = Status::NeedsReview;
-                run.reason = Some(format!("popup_pending:{}", step.id));
+                let popup_reason = format!("popup_pending:{}", step.id);
+                run.reason = Some(popup_reason.clone());
+                note_escalation(
+                    host,
+                    run,
+                    &step,
+                    i,
+                    EscalationPoint::new("run", &popup_reason),
+                );
                 run.save(store, host)?;
                 host.publish(run);
                 return Ok(());
@@ -956,6 +1081,17 @@ pub(crate) fn execute_inner(
                     };
                     run.status = Status::Paused;
                     run.reason = evidence["reason"].as_str().map(str::to_owned);
+                    let handoff_reason = run
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "handoff_pending".to_owned());
+                    note_escalation(
+                        host,
+                        run,
+                        &step,
+                        i,
+                        EscalationPoint::new("run", &handoff_reason).with_code(error.code),
+                    );
                     run.save(store, host)?;
                     return Ok(());
                 }
@@ -999,7 +1135,16 @@ pub(crate) fn execute_inner(
                             picked: None,
                         });
                         run.status = Status::NeedsReview;
-                        run.reason = Some(format!("ambiguous_target:{}", step.id));
+                        let ambiguous_reason = format!("ambiguous_target:{}", step.id);
+                        run.reason = Some(ambiguous_reason.clone());
+                        note_escalation(
+                            host,
+                            run,
+                            &step,
+                            i,
+                            EscalationPoint::new("run", &ambiguous_reason)
+                                .with_code(ErrorCode::Ambiguous),
+                        );
                         run.save(store, host)?;
                         host.publish(run);
                         return Ok(());
@@ -1041,6 +1186,15 @@ pub(crate) fn execute_inner(
                     Status::Paused
                 };
                 run.reason = Some(failure_reason("action_failed", run, i));
+                note_escalation(
+                    host,
+                    run,
+                    &step,
+                    i,
+                    EscalationPoint::new("run", "action_failed")
+                        .with_code(error.code)
+                        .with_declared(step.on_failure == Failure::Pause),
+                );
                 run.save(store, host)?;
                 return Ok(());
             }
@@ -1096,6 +1250,15 @@ pub(crate) fn execute_inner(
                             Status::NeedsReview
                         };
                         run.reason = Some(failure_reason("verification_failed", run, i));
+                        note_escalation(
+                            host,
+                            run,
+                            &step,
+                            i,
+                            EscalationPoint::new("verify", "verification_failed")
+                                .with_code(error.code)
+                                .with_declared(step.on_failure == Failure::Pause),
+                        );
                         run.save(store, host)?;
                         return Ok(());
                     }

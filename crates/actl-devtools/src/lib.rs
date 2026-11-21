@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod checks;
 pub mod diagnostics;
+pub mod escalate;
 pub mod fixtures;
 pub mod install;
 pub mod package;
@@ -76,6 +77,10 @@ impl Args {
     }
     pub fn value<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
         self.values.get(key).map(String::as_str).unwrap_or(default)
+    }
+    /// 可选参数(缺省即 None)——"写了才生效"的导出路径用它。
+    pub fn value_opt(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
     }
     pub fn number(&self, key: &str, default: u64, min: u64, max: u64) -> Result<u64> {
         let n = self

@@ -33,6 +33,7 @@
 - [ ] 中央任务提示余项：接管暂停（人工接管→继续→业务核验）、跨屏 DPI 与真实减少动态设置（[75](75-action-start-notification.md)）；急停余量：急停落于 resume 重查窗口内的严格时点、飞行中调用 ABORTED 实测、OS 重启后急停语义保持（[35](35-stop-lifecycle.md)/[39](39-flow-observation-recovery.md)）；显示层 UX：详情窗「继续/急停」视觉权重差与修复操作无可见反馈（2026-10-12 观察，两起实证同源于该窗）
 - [ ] agent 自驱授权白名单通道（仅真实需求时立项，[32](32-desktop-handoff.md)）
 - [ ] 决策模型任务模式闭环（仅真实需求时立项，[08 §3.2/§13](08-agent-cli-jev-design-proposal.md)；应答层已建成见 [06 §7.9](06-design-blueprint.md)）：外置层与 auto-decide 积累的应答数据是立项/否决的依据；弱完成证据不采纳立场不变
+- [ ] 升级判定在线接线（仅真实需求时立项，[06 §7.11](06-design-blueprint.md)/[85](85-escalation-taxonomy.md)）：分类学、判定卡、升级事件流水、离线咨询（`actl decide --card` 升级判定卡形态）与校准工具（`cargo xtask escalate-calibrate`）已建成；**在线接线的前提是校准数据**——判定模型在「本可以不惊动人」这一类上的 P/R/F1 未达可接受水平前不接运行时。接线时判定只提议处置，执行器仍按既有不变量准许（只读步才自动重试、uncertain 写步须显式 `--retry-step`）；人看信息面统一 P1–P3 与 P4 词法闸提示已落地（[06 §7.5.5](06-design-blueprint.md)），残余=面板展示完整判定卡与授权建议（跨进程数据面，随显示协议 bump 一并）
 - [ ] MCP 远程访问适配——剩余：**跨设备真实客户端接入验收**（等用户场景）+ 模式 B（SSH/stdio）与 tasks 扩展（可选轮 3）;已建成部分见 [82](82-mcp-adapter-research.md) / [06 §7.8](06-design-blueprint.md)
 - [ ] 本地 serve 与增量观察
 - [ ] 游戏场景（Minecraft 命令通道）——含指针原语缺口（[17 §3](17-game-scenarios.md) M3 候选，「手工搭」路线才需要）：`mouse-move dx,dy` 增量移动（前置 GLFW raw-input spike）、鼠标按键 down/up 拆分带时长（按住挖掘）、节奏敏感动作时窗参数
@@ -55,6 +56,10 @@
 
 
 ## 长期观察项
+
+- [ ] **面板 centered_origin 混合 DPI 域偏差（2026-11-21 演示实测）**：`centered_origin` 用 SPI_GETWORKAREA（PMv2 进程返回主屏 DPI 缩放的逻辑值）与面板物理尺寸（px() 换算）混算，200% 主屏上垂直 1/3 实际落在中央偏下约 70 逻辑像素（面板顶实测 y≈750 物理，公式期望 ≈609）。水平居中正确。修法=work rect 先乘 dpi/96 统一物理域再算；需真机复验。
+
+- [ ] **screenshot --rect 多显示器坐标系错位（bug,2026-11-21 面板演示三次实证）**：横条窗口物理 rect (2213,29,560,68)（GetWindowRect DPI-aware 进程读取），`actl screenshot --rect 2213,29,...` 抓到主屏另一位置内容（ZCode 面板），同坐标 PowerShell CopyFromScreen（SetProcessDpiAwareness(2)）正确抓到横条——虚拟屏三屏混合缩放（0,-77 起 6912×2237；横条所在屏 DPI 192/200%）下 `Pmv2Guard`+`blt_region` 的坐标换算疑有错位。已再现三次（面板圆角验证轮：PS CopyFromScreen 与 GDI BitBlt 同坐标均错位，**PIL `ImageGrab.grab(all_screens=True)` 完全正确**——正确实现参照=PIL 路径）。对照证据 target/escalation-demo/（banner-crop.png=actl 误抓、banner-ps.png=PS 正确、virtual-full.png=面板真实位置）。
 
 - [ ] **观察步后台慢墙（条件触发项,2026-10-11 登记/release-review-11 根因链副产物）**：wait/verify 等观察命令在后台锚窗的慢 provider 上单次定位 14-22s——前台快拒绝只覆盖输入命令与门禁捕获,读步不激活窗口是设计承诺（docs/06 §7.5.2/§7.7⑦）。触发条件=真机流程反复被观察步慢墙拖垮（超时风暴/分钟级停滞）。候选方案：wait_element 在锚窗非前台时先做原生窗口存在性+轻量探针预筛（不进树）,或 wait 增加锚窗前台前置可选项。不预置。
 - [ ] **门禁前台 Electron 慢窗暴露面（条件触发项,2026-10-11 登记）**：release-review-11 首次 runner 死亡走的是前台 ZCode（Electron）树的门禁捕获——前台快拒绝只盖"锚窗在后台"场景,锚窗前台但门禁顺路遍历到**别的前台 Electron 窗**仍可撞 UIA 看门狗。触发条件=第二次同签名死亡。候选方案：门禁捕获限定 app 锚窗口树（不遍历前台窗）或对非锚窗捕获加节点预算。

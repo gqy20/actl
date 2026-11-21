@@ -1,0 +1,168 @@
+# 85 · 升级判定分类学与校准
+
+关联：[设计蓝图 §7.11](06-design-blueprint.md) · [决策卡协议](42-exploration-mode.md) · [Jev 集成提案](08-agent-cli-jev-design-proposal.md) · [执行恢复](47-execution-recovery.md)
+
+> 本文记录「何时该人工介入」的**分类学契约**（现行）与**离线校准方法**（待实施）。
+> 协议面的权威位置在 [06 §7.11](06-design-blueprint.md)；本文只展开分类学全表、
+> 归类规则、语料口径与校准流程。
+
+## 1. 问题：判断被埋在三个不同的层里
+
+「何时该人工介入」在协议上曾混作三件事，各自的判断面与可调性完全不同：
+
+| 层 | 问题 | 性质 | 可调性 |
+|---|---|---|---|
+| 授权层 | 要不要真人点一次同意 | 二值、确定性 | 可调（出卡档位、信任集、预授权） |
+| 护栏层 | 机械上能不能动 | 客观事实检测（前台/遮挡/输入锁/元素身份） | 不可调——信任不修复物理世界 |
+| 升级层 | 这次失败值不值得惊动人 | 判断 + 资源分配 | 可调，但需要语料才可调 |
+
+本仓只做第三层。护栏层的拒绝不因任何判断而放宽；授权层的授予权始终在显示端 UI。
+
+升级层此前没有形态：流程引擎把升级写成 20 余个自由字符串 `reason`
+（`verification_failed` / `popup_pending:<step>` / `ambiguous_target:<step>` /
+`result_unconfirmed` / `budget_exhausted:<x>` / `decision_pending` …），
+没有类型、没有处置集、没有数据。于是两种截然不同的失败得到同等待遇：
+读侧瞬态（`STALE_REF`/`TIMEOUT`/`NOT_FOUND`/`INTERNAL`，有界恢复已认定的观察通道瞬态）
+与真正死路都停在人面前。
+
+## 2. 分类学（14 类）
+
+`actl-core::escalation::EscalationKind`。归类**按 reason 前缀**匹配，
+允许 `;` 修饰后缀（`route_defect_suspected`）与 `:step` 段（`popup_pending:<step>`）。
+
+| 组 | kind | 归并的 reason | 读侧/写侧 |
+|---|---|---|---|
+| 观察 | `observation_transient` | `observation_failed`；错误码 `STALE_REF`/`TIMEOUT`/`NOT_FOUND`/`INTERNAL` | 读侧为主 |
+| | `observation_incomplete` | `observation_incomplete`/`virtualized_probe_rejected`/`pattern_unsupported`/`condition_observation_failed` | 读侧 |
+| | `target_identity` | `target_identity_changed`/`target_disabled` | 读侧 |
+| | `target_ambiguous` | `ambiguous_target:<step>`；错误码 `AMBIGUOUS` | 读侧 |
+| 写侧 | `uncertain_write` | `result_unconfirmed`/`action_failed`（写步） | 写侧 |
+| | `verification_failed` | `verification_failed`/`result_observation_failed`/`goal_check_failed`/`section_failure:<step>` | 两侧 |
+| | `precondition_failed` | `precondition_failed`/`output_freshness_failed` | 读侧 |
+| 人机边界 | `human_checkpoint` | `checkpoint` | 计划内 |
+| | `consent_required` | `handoff_pending` | — |
+| | `consent_denied` | `user_deferred`/`user_paused`/`human_takeover_or_grant_expired`/`input_monitor_unavailable`/`handoff_panel_unavailable`/`companion_missing` | — |
+| | `unknown_popup` | `popup_pending:<step>` | — |
+| | `permission_required` | 错误码 `PERM_DENIED` | — |
+| 预算僵局 | `budget_exhausted` | `budget_exhausted:actions\|wall\|decisions` | 读侧 |
+| | `semantic_stalemate` | `decision_pending`/`spec_rejected`/`no_candidates` | 读侧 |
+
+**不入分类学**：`stop_requested`（生命周期终点）、`pause_requested`（让行）、
+错误码 `PROTOCOL`/`ABORTED`/`PROVIDER_UNAVAILABLE`（协议错由调用方改参数、
+中止是终点、provider 故障由裁决层自己降级）。把非升级面混进语料，
+会让校准出来的「该不该惊动人」被生命周期终点稀释。
+
+## 3. 处置集：判定只提议，执行器才准许
+
+`Disposition` 四项，对所有 kind 恒可见：
+
+| 处置 | 含义 | 前置条件 | 重复副作用风险 |
+|---|---|---|---|
+| `escalate_to_human` | 交回人：run 进 `needs_review`，面板出卡等人裁决 | — | 否 |
+| `machine_retry` | 在既有有界预算内重试/重查 | 只读步 / 恢复预算余量 / 后置条件谓词 | **写步时为真** |
+| `observe_more` | 再观察一轮，不惊动人 | 墙钟预算余量 | 否 |
+| `abort` | 终止，不惊动人 | — | 否 |
+
+**安全不变量**：判定层的输出是**提议**，不是授权。执行器按既有不变量裁决——
+只读步才自动重试（`bounded.rs` 的 recovery 通道限只读命令），
+`uncertain` 写步必须显式 `--retry-step`（引擎不自动重放），
+写步失败即置 `Uncertain`（结果可能已生效）。判定层**不新开任何执行路径**。
+
+`machine_retry` 的 `duplicate_risk` 标记随项披露：重试一个可能已生效的写动作
+存在重复副作用，这是人做裁决时必须看见的事实。
+
+## 4. 判定卡
+
+`EscalationCard`，≤4 KiB（与决策卡同档）。字段：
+
+```
+{version, card_id, kind, step_id, phase, reason, error_code, attempt,
+ read_only, side_effect_possible, route_defect, declared_escalates,
+ options[4], consent?}
+```
+
+- `card_id` = (run_id, step_id, kind, attempt) 的 FNV-1a 双通道 128 位指纹——
+  **确定性**，同一升级点重算得同一 id，是语料 join 键。
+- `declared_escalates` = 计划声明的处置是否惊动人（`on_failure: pause` 为真）。
+  flow 的三种声明策略（pause / fail / skip_section）在处置面上没有一一对应关系，
+  故只记「是否惊动人」这一个判定问题真正关心的量；具体策略见 run 存档的 `plan.json`。
+- `consent` = 授权档位建议（见 §5），只读步为 `null`。
+- 卡内**无屏幕文本、无窗口标题、无按键**——内容最小化。
+
+## 5. 授权建议（同意层维度）
+
+`ConsentAdvice` 只给三样东西：建议档位、理由、动作是否不可逆。
+
+| 档位 | 对应同意层 | 语义 |
+|---|---|---|
+| `expiring` | `Approval::Expiring` | 单次授权（空闲 60s / 总长 10min 失效） |
+| `once_per_run` | `Approval::OncePerRun` | 一次确认，同任务不因空闲或总长失效 |
+| `standing` | `Approval::Standing` | 会话内常驻（需用户点一次） |
+| `trust_fingerprint` | `Approval::Standing` + 指纹信任集 | 跨运行复用，模板变更即失效 |
+
+**红线**：建议**不是授予**。类型层面不存在授予字段或授予方法；
+实际授予仍只能由显示端 UI 写信任集与预授权，agent 不得代开开关、
+不得绕过或伪造授予。破坏性判据属应用知识（pack），流程层不可知——
+流程层记录的 `destructive` 恒为假，授权建议因此落在最短档。
+
+## 6. 升级事件流水（语料地基）
+
+`%LOCALAPPDATA%\actl\flows/<id>/escalations.jsonl`：append-only，每行一条判定卡
+（附 `ts_ms`）。引擎在每个交回人的升级点落一条：
+
+| 升级点 | kind |
+|---|---|
+| 计划内人工检查点（`pause_before`） | `human_checkpoint` |
+| 前置检查未过（`before` 相位） | `precondition_failed` |
+| 步前弹层门禁上抛 | `unknown_popup` |
+| 交接被拒/让行 | `consent_denied` / `consent_required` |
+| 多命中歧义 | `target_ambiguous` |
+| 写步失败（结果可能已生效） | `uncertain_write` |
+| 后置条件未兑现 | `verification_failed` |
+| 探索预算耗尽 / 语义僵局 | `budget_exhausted` / `semantic_stalemate` |
+
+纪律：上限 256 行，到达后**停止追加并如实报告**，不静默截断——
+语料缺口在覆盖面统计上可见。写失败是诊断旁路，不影响流程走向。
+损坏行跳过，不让一行坏数据藏起整份语料。
+
+## 7. 离线校准
+
+校准要回答的是：**哪些升级点其实人一看就秒解、哪些本来机器能自愈、
+哪些根本不值得打扰**。ground truth 全部确定性推导，不用模型：
+
+| 标签 | 判定 |
+|---|---|
+| `resolved_by_human` | 升级点之后有人接管（resume 控制记录）且 run 最终 `completed`；按接管延迟分桶 |
+| `machine_recovered` | 无人接管而 run 自己走完——这次升级本可以不惊动人 |
+| `abandoned` | 无人接管且 run 失败/停止——升级未被消费 |
+| `still_open` | run 仍开着——**不计入语料**，单列为覆盖率缺口 |
+
+人机交接时间线的来源：`flow-pause` / `flow-resume` 的控制记录写进 Journal 的
+task 槽 = run id，故可按 run id 读回完整接管时序。
+
+### 工具
+
+`cargo xtask escalate-calibrate [--root DIR] [--corpus FILE] [--requests FILE] [--report FILE]`
+
+扫描 `%LOCALAPPDATA%/actl/flows/*/escalations.jsonl` + `state.json` + `history/`，
+产出：按 kind 的标签分布、接管延迟分桶（<30s / <5min / >5min）、覆盖面
+（已标注 / 未标注比），以及**判定模型与默认策略的混淆矩阵**——正面类是
+「本可以不惊动人」（确定性事实 `machine_recovered`），默认策略（一律交回人）
+在该类上的召回为 0，这正是判定层的潜在增量。
+
+`--corpus` 导出语料（每行一条升级点 + 标签 + 判定卡），
+`--requests` 导出 System One 请求体——**与 decide 咨询同题**
+（提问构造在 `actl-core::systemone`），故语料标签可直接迁移到线上判定。
+
+### 打标闭环
+
+模型打标走既有 decide 通道：把导出的卡交给 `actl decide --card <卡>`，
+答录进 `decision-audit.jsonl`（`responder=escalation`）；校准工具按 `card_id`
+join 审计行与语料，算出混淆矩阵与 P/R/F1。工具本身零网络——
+只有 decide 是出站触点。
+
+## 8. 本轮不做
+
+- 不做在线接线：判定层不在线提议处置，流程行为逐位不变。
+- 不让判定触及授权授予、护栏层、信任集与预授权写入。
+- 不采用弱完成证据——判定卡表达「下一步做什么处置」，不表达「完成了」。

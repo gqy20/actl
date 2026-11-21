@@ -435,7 +435,10 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         11,
         if resume_pending {
             "正在检查"
-        } else if matches!(status, Some("needs_review" | "stopped")) {
+        } else if status == Some("needs_review") {
+            // 与横条三元规则同词(§7.5.5):needs_review 的继续=先核验。
+            "核验并继续"
+        } else if status == Some("stopped") {
             "核对结果"
         } else if state.as_ref().and_then(|s| s["reason"].as_str()) == Some("action_failed") {
             // 失败暂停:点继续会自动重发该步动作——文案明示语义。

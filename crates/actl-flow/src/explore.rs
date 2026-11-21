@@ -699,9 +699,45 @@ fn act(
     }
 }
 
-fn needs_review(run: &mut Run, reason: &str) {
+fn needs_review(host: &mut impl Host, run: &mut Run, reason: &str) {
     run.status = Status::NeedsReview;
     run.reason = Some(reason.into());
+    note_escalation(host, run, reason);
+}
+
+/// 升级事件留痕(旁路):探索引擎的升级点(预算耗尽/语义僵局/交接待批/
+/// 目标核验失败)收敛成 typed 事件,供离线校准"何时该人工介入"。
+/// 探索的动作面即写面(点击/输入),故按写步记;诊断旁路不影响流程。
+fn note_escalation(host: &mut impl Host, run: &Run, reason: &str) {
+    const STEP: &str = "explore";
+    let Some(kind) = actl_core::escalation::classify(reason, None, false) else {
+        return;
+    };
+    let ctx = actl_core::escalation::StepContext {
+        read_only: false,
+        side_effect_possible: true,
+        destructive: false,
+        recovery_budget_remaining: false,
+        verify_predicate: false,
+        wall_clock_budget_remaining: true,
+    };
+    let card = match actl_core::escalation::build_card(&actl_core::escalation::CardInput {
+        run_id: &run.id,
+        step_id: STEP,
+        phase: "explore",
+        kind,
+        reason,
+        error_code: None,
+        attempt: 0,
+        ctx,
+        declared_escalates: true,
+        route_defect: false,
+    }) {
+        Ok(card) => card,
+        Err(_) => return,
+    };
+    let event = actl_core::escalation::EscalationEvent::from_card(&card, host.now_ms());
+    host.record_escalation(&event);
 }
 
 /// 把 goal 调用的 --app 参数改写为指定窗口(跨窗探测/转移用)。
@@ -1001,13 +1037,13 @@ pub fn execute(
         // 预算:动作/决策/时长(docs/42 §2:探索是有界运行)。
         if state.actions >= spec.budgets.actions {
             state.goal_met = Some(false);
-            needs_review(run, "budget_exhausted:actions");
+            needs_review(host, run, "budget_exhausted:actions");
             persist(store, &state)?;
             return run.save(store, host);
         }
         if host.now_ms().saturating_sub(state.started_ms) >= spec.budgets.wall_ms {
             state.goal_met = Some(false);
-            needs_review(run, "budget_exhausted:wall");
+            needs_review(host, run, "budget_exhausted:wall");
             persist(store, &state)?;
             return run.save(store, host);
         }
@@ -1044,8 +1080,9 @@ pub fn execute(
                 if error.code == ErrorCode::Protocol {
                     run.status = Status::Failed;
                     run.reason = Some("spec_rejected".into());
+                    note_escalation(host, run, "spec_rejected");
                 } else {
-                    needs_review(run, "observation_failed");
+                    needs_review(host, run, "observation_failed");
                 }
                 persist(store, &state)?;
                 run.save(store, host)?;
@@ -1148,7 +1185,7 @@ pub fn execute(
             GoalCheck::Fatal(error) => {
                 state.errors += 1;
                 state.goal_met = Some(false);
-                needs_review(run, "goal_check_failed");
+                needs_review(host, run, "goal_check_failed");
                 persist(store, &state)?;
                 run.save(store, host)?;
                 return Err(error);
@@ -1193,6 +1230,7 @@ pub fn execute(
                 ActOutcome::HandoffPaused => {
                     run.status = Status::Paused;
                     run.reason = Some("handoff_pending".into());
+                    note_escalation(host, run, "handoff_pending");
                     persist(store, &state)?;
                     return run.save(store, host);
                 }
@@ -1250,7 +1288,7 @@ pub fn execute(
 
         if candidates.is_empty() {
             state.goal_met = Some(false);
-            needs_review(run, "no_candidates");
+            needs_review(host, run, "no_candidates");
             persist(store, &state)?;
             return run.save(store, host);
         }
@@ -1268,6 +1306,7 @@ pub fn execute(
                     ActOutcome::HandoffPaused => {
                         run.status = Status::Paused;
                         run.reason = Some("handoff_pending".into());
+                        note_escalation(host, run, "handoff_pending");
                         persist(store, &state)?;
                         return run.save(store, host);
                     }
@@ -1279,7 +1318,7 @@ pub fn execute(
             GateOutcome::Externalize => {
                 if state.decisions >= spec.budgets.decisions {
                     state.goal_met = Some(false);
-                    needs_review(run, "budget_exhausted:decisions");
+                    needs_review(host, run, "budget_exhausted:decisions");
                     persist(store, &state)?;
                     return run.save(store, host);
                 }
@@ -1302,7 +1341,7 @@ pub fn execute(
                 state.decisions += 1;
                 state.pending = Some(PendingDecision { card });
                 state.goal_met = Some(false);
-                needs_review(run, "decision_pending");
+                needs_review(host, run, "decision_pending");
                 persist(store, &state)?;
                 return run.save(store, host);
             }

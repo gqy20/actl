@@ -40,6 +40,8 @@ mod panel;
 #[cfg(test)]
 #[path = "signal/panel_preview.rs"]
 mod panel_preview;
+#[path = "signal/panel_render.rs"]
+mod panel_render;
 #[path = "signal/pardon.rs"]
 mod pardon;
 #[path = "signal/perimeter.rs"]

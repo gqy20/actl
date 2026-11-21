@@ -135,7 +135,7 @@ pub fn pause_pending_view(
         details.push_str(if hotkey {
             "\n当前动作迟迟未结束；需要立即终止请按 Ctrl+Alt+F12 急停（急停独立于暂停）"
         } else {
-            "\n当前动作迟迟未结束；需要立即终止请右键菜单 → 紧急停止（急停独立于暂停）"
+            "\n当前动作迟迟未结束；需要立即终止请右键菜单 → 急停（急停独立于暂停）"
         });
     }
     (Mode::Paused, label, details)
@@ -258,13 +258,17 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
         match flow.status.as_str() {
             "paused" => {
                 mode = Mode::Idle;
-                text = match flow.reason.as_deref() {
-                    Some("checkpoint" | "start_paused") => "等待继续",
-                    Some("precondition_failed") => "条件未满足",
-                    Some("action_failed") => "操作未完成",
-                    _ => "流程已暂停",
-                }
-                .into();
+                // 横条短词单一来源 = escalation::zh_name(P1 收敛:此前
+                // 此处自造一套;start_paused 无 kind 保留原词)。
+                text = flow
+                    .reason
+                    .as_deref()
+                    .and_then(|r| actl_core::escalation::classify(r, None, false))
+                    .map(|kind| kind.zh_name().to_owned())
+                    .unwrap_or_else(|| match flow.reason.as_deref() {
+                        Some("start_paused") => "等待继续".to_owned(),
+                        _ => "流程已暂停".to_owned(),
+                    });
             }
             "needs_review" => {
                 mode = Mode::Partial;
@@ -335,19 +339,18 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
     if let Some(flow) = &s.workflow {
         details.push(flow.title.clone());
         if let Some(reason) = flow.reason.as_deref() {
-            details.push(
-                match reason {
-                    "checkpoint" => "已到检查点，确认后继续",
-                    "start_paused" => "尚未开始，确认后继续",
-                    "pause_requested" => "已暂停，继续时重新检查",
-                    "precondition_failed" => "检查目标是否已就绪",
-                    "action_failed" => "检查操作结果后继续",
-                    "verification_failed" => "先核对结果，继续仅重新检查",
-                    "stop_requested" => "先解除急停，再继续任务",
-                    _ => "核对结果后再决定是否重试",
-                }
-                .into(),
-            );
+            // 详情一句单一来源 = escalation::zh_detail(P1 收敛);无 kind
+            // 的生命周期 reason 保留专句。stop_requested 原句"先解除急停"
+            // 混淆 run 级停止与执行级急停(§7.5.5 两概念刻意区分),修正。
+            details.push(match actl_core::escalation::classify(reason, None, false) {
+                Some(kind) => kind.zh_detail().to_owned(),
+                None => match reason {
+                    "start_paused" => "尚未开始，确认后继续".into(),
+                    "pause_requested" => "已暂停，继续时重新检查".into(),
+                    "stop_requested" => "上一轮执行已停止；旧调用不会自动恢复，可核对后继续".into(),
+                    _ => "核对结果后再决定是否重试".into(),
+                },
+            });
         }
         if let Some(error) = flow.error_code {
             details.push(format!(
@@ -363,18 +366,7 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
         details.push(format!("{live} 项操作进行中"));
     }
     if let Some(error) = &s.error_code {
-        let guidance = match error.as_str() {
-            "STALE_REF" => "重新读取界面后再试",
-            "NOT_FOUND" => "检查目标是否已打开",
-            "AMBIGUOUS" => "需要确定操作对象",
-            "PERM_DENIED" => "检查窗口焦点与权限",
-            "NOT_ACTIONABLE" => "检查窗口与显示状态",
-            "TIMEOUT" => "检查应用是否已就绪",
-            "ASSERTION_FAILED" => "结果未确认，请先检查",
-            "ABORTED" => "已中断，请先检查已完成操作",
-            _ => "查看操作记录以了解原因",
-        };
-        details.push(guidance.into());
+        details.push(super::ui_text::error_guidance(error.as_str()).into());
         details.push(format!("错误：{error}"));
     }
     if mode == Mode::StopRequested {
@@ -424,7 +416,7 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
             }
             Some(_) if s.handoff_reason.is_some() => {
                 mode = Mode::Blocked;
-                text = "无法继续 · 查看原因".into();
+                text = "无法继续 · 可操作".into();
                 compact = true;
             }
             _ => {}
@@ -446,20 +438,37 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
                     }
                     .into();
                     if !compact {
+                        // 短词单一来源 = escalation::zh_name(P1 收敛):Mode
+                        // 差异化(popup/ambiguous/decision/action_failed 需
+                        // Blocked/Partial)保留特例——特例的词也是 zh_name;
+                        // 其余 reason 一律 classify 后取词,checkpoint 即显示
+                        // "等待继续"而非泛化"已暂停"。
+                        let zh = |r: &str| {
+                            actl_core::escalation::classify(r, None, false)
+                                .map(|kind| kind.zh_name().to_owned())
+                        };
                         let (new_mode, label): (Mode, String) = match f.reason.as_deref() {
                             Some("precondition_failed") => {
                                 (Mode::Blocked, "条件未满足 · 可操作".into())
                             }
-                            // 弹层门禁/候选歧义/决策卡:专属短文案替代泛化的
+                            // 弹层门禁/候选歧义/决策卡:专属 Mode 替代泛化的
                             // "待核对结果"——这三态的正确动作不是核对结果
                             // (release-review-10 两次 popup_pending 实证错配)。
-                            Some(r) if r.starts_with("popup_pending") => {
-                                (Mode::Blocked, "前台有弹窗 · 处理后继续".into())
-                            }
-                            Some(r) if r.starts_with("ambiguous_target") => {
-                                (Mode::Partial, "多个候选 · 待指定目标".into())
-                            }
-                            Some("decision_pending") => (Mode::Partial, "待决策 · 需应答".into()),
+                            Some(r) if r.starts_with("popup_pending") => (
+                                Mode::Blocked,
+                                format!(
+                                    "{} · 可操作",
+                                    zh(r).unwrap_or_else(|| "前台有弹窗".into())
+                                ),
+                            ),
+                            Some(r) if r.starts_with("ambiguous_target") => (
+                                Mode::Partial,
+                                format!("{} · 可操作", zh(r).unwrap_or_else(|| "多个候选".into())),
+                            ),
+                            Some(r) if r.starts_with("decision_pending") => (
+                                Mode::Partial,
+                                format!("{} · 可操作", zh(r).unwrap_or_else(|| "待决策".into())),
+                            ),
                             Some("action_failed") => (
                                 Mode::Blocked,
                                 match f.step_id.as_deref() {
@@ -470,7 +479,11 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
                             _ if f.status == "needs_review" => {
                                 (Mode::Partial, "待核对结果 · 可操作".into())
                             }
-                            _ => (Mode::Paused, "已暂停 · 可操作".into()),
+                            Some(r) => (
+                                Mode::Paused,
+                                format!("{} · 可操作", zh(r).unwrap_or_else(|| "已暂停".into())),
+                            ),
+                            None => (Mode::Paused, "已暂停 · 可操作".into()),
                         };
                         mode = new_mode;
                         text = label;
@@ -648,7 +661,11 @@ mod tests {
         })).unwrap());
         let shown = view(&[state.clone()], state.ts_ms, None, Some(false));
         assert!(shown.label.contains("操作未完成"));
-        assert!(shown.details.contains("检查操作结果"));
+        assert!(
+            shown.details.contains("写入可能已生效"),
+            "{}",
+            shown.details
+        );
         assert!(shown.details.contains("TIMEOUT"));
         assert_eq!(
             view(&[state.clone()], state.ts_ms, Some(0), Some(false)).mode,

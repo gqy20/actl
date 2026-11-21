@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "card_id": "08fc3ddcf007fbd2a56f7ee9ba024f77",
+  "kind": "uncertain_write",
+  "step_id": "submit",
+  "phase": "run",
+  "reason": "action_failed",
+  "error_code": "ASSERTION_FAILED",
+  "attempt": 2,
+  "read_only": false,
+  "side_effect_possible": true,
+  "route_defect": true,
+  "declared_escalates": true,
+  "options": [
+    {
+      "disposition": "escalate_to_human",
+      "description": "uncertain_write: the write may already have taken effect",
+      "preconditions": [],
+      "duplicate_risk": false
+    },
+    {
+      "disposition": "machine_retry",
+      "description": "retry or re-observe within the existing bounded budget",
+      "preconditions": [],
+      "duplicate_risk": true
+    },
+    {
+      "disposition": "observe_more",
+      "description": "wait and observe once more before spending human attention",
+      "preconditions": [
+        "wall_clock_budget"
+      ],
+      "duplicate_risk": false
+    },
+    {
+      "disposition": "abort",
+      "description": "stop the run without asking the human",
+      "preconditions": [],
+      "duplicate_risk": false
+    }
+  ],
+  "consent": {
+    "suggested_tier": "once_per_run",
+    "rationale": "irreversible action: one explicit confirmation covers this run",
+    "destructive": true
+  }
+}
