@@ -1510,7 +1510,7 @@ v1 边界（如实记录）：空事件会话的草稿 `steps: []` 会被 flow s
 
 **升级判定咨询**（`actl decide` 的升级判定卡形态，`--card <升级判定卡.json>`）：判别式决策模型在四个处置里选一个或弃权，**纯咨询——不执行、不授权、不改流程状态**。选项集、执行前置条件与重复副作用风险随卡同行（模型看到的是完整事实，不是裁剪过的处置名）；答录进审计行（`responder=escalation`），离线校准语料按 `card_id` join。提问构造在 `actl-core::systemone`（协议层单一实现）——语料标签与在线咨询问的是同一道题。判定纪律与决策卡同源：`none` 强制入选项、幻觉拒绝（`choice_not_offered`）、置信 0.5 与领先裕度 0.3 双门槛。
 
-**离线校准**（`cargo xtask escalate-calibrate`）：扫描升级事件流水 + run 存档 + 人机交接时间线，产出确定性标签（`resolved_by_human` / `machine_recovered` / `abandoned` / `still_open`）、接管延迟分桶与覆盖面，并可导出语料（`--corpus`）与 System One 请求体（`--requests`）供打标。工具零网络——ground truth 全部由落盘事实推导，模型打标走 decide 通道。指标为判定模型与默认策略（一律惊动人）在「本可以不惊动人」这一类上的混淆矩阵与 P/R/F1。
+**离线校准**（`cargo xtask escalate-calibrate [--root DIR] [--stale-minutes N]`）：扫描升级事件流水 + run 存档 + 续跑控制记录（直扫 `history/` 按 run id 归集，不走最新 N 条窗口），产出确定性标签——标签只陈述落盘事实：`resolved_by_human`（升级点之后有**被接受的**续跑且来源为显示端面板 `signal_control`）/ `resolved_by_caller`（被接受的续跑来自 CLI——人与 agent 不可区分，**不进**判定矩阵）/ `machine_recovered`（无续跑而 run 自己走完）/ `abandoned`（无续跑且失败/停止，或停在暂停/待核对超过陈旧阈值）/ `still_open`（尚未超时，不计语料）。报告含按 kind 的分布（含 `route_defect` 计数）、真人接管延迟分桶、覆盖面与 `basis`（本次的人来源与阈值）；可导出语料（`--corpus`）与 System One 请求体（`--requests`）供打标，provider 报错的审计行不计为应答。工具零网络——ground truth 全部由落盘事实推导，模型打标走 decide 通道。指标为判定模型与默认策略（一律惊动人）在「本可以不惊动人」这一类上的混淆矩阵与 P/R/F1。种子语料见 `fixtures/flows/escalation-*.yml`（[85 §7](85-escalation-taxonomy.md)）。
 
 **默认行为零变更**：本节落地的是「可审计的分类 + 语料」与「离线咨询与校准」，判定层在线提议处置不在本轮范围。
 

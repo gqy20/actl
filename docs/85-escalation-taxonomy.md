@@ -128,38 +128,69 @@
 ## 7. 离线校准
 
 校准要回答的是：**哪些升级点其实人一看就秒解、哪些本来机器能自愈、
-哪些根本不值得打扰**。ground truth 全部确定性推导，不用模型：
+哪些根本不值得打扰**。ground truth 全部确定性推导，不用模型。
+**标签只陈述落盘事实，不替事实做解释**：
 
 | 标签 | 判定 |
 |---|---|
-| `resolved_by_human` | 升级点之后有人接管（resume 控制记录）且 run 最终 `completed`；按接管延迟分桶 |
-| `machine_recovered` | 无人接管而 run 自己走完——这次升级本可以不惊动人 |
-| `abandoned` | 无人接管且 run 失败/停止——升级未被消费 |
-| `still_open` | run 仍开着——**不计入语料**，单列为覆盖率缺口 |
+| `resolved_by_human` | 升级点之后有**被接受的**续跑（控制记录 `stage=accepted`），且来源为显示端面板（`source=signal_control`——人点「继续」）；按接管延迟分桶 |
+| `resolved_by_caller` | 有被接受的续跑但来源为 CLI——终端里的人与 agent 不可区分；**不进**判定矩阵（真值未知不硬猜），延迟不计入真人接管延迟 |
+| `machine_recovered` | 无续跑而 run 自己走完——这次升级本可以不惊动人 |
+| `abandoned` | 无续跑且 run 失败/停止；或停在暂停/待核对超过陈旧阈值（`--stale-minutes`，默认 1440）——没人管的升级在此显形 |
+| `still_open` | 停在暂停/待核对且尚未超时——**不计入语料**，单列为覆盖率缺口 |
 
-人机交接时间线的来源：`flow-pause` / `flow-resume` 的控制记录写进 Journal 的
-task 槽 = run id，故可按 run id 读回完整接管时序。
+判定矩阵只收「是否需要人」真值确定的条目（`resolved_by_human` /
+`machine_recovered` / `abandoned`）。provider 报错的审计行是故障留痕，不是应答。
+
+**续跑记录的读法**：直接扫描 `history/*.jsonl`，按首行 `task_id`（= run id）
+归集 `control_request`。不走时间线接口的最新 N 条窗口——流程步骤的日志同挂
+run id，长流程里早期的人工接管记录会被窗口挤掉。状态文件读不出的 run 保持
+未知（`still_open`），不猜成任何标签。
+
+**已知局限**：误触赦免（pardon）触发的自动续跑由显示端派发，来源同为
+`signal_control`，会被记成 `resolved_by_human`；来源是调用方自报字段
+（`source_verified=false`），按诚实调用方假设。
+
+### 种子语料
+
+`fixtures/flows/escalation-*.yml` 五条流程在真实引擎上确定性触发五类升级，
+用于在有机语料到来之前验证校准管线：
+
+| 种子 | kind | 依赖 |
+|---|---|---|
+| `escalation-checkpoint` | `human_checkpoint` | 无 |
+| `escalation-precondition` | `precondition_failed`（run 步零派发） | 无 |
+| `escalation-verify-failed` | `verification_failed` | 无 |
+| `escalation-observation-transient` | `observation_transient`（续跑两次，第三次带 `route_defect`） | 无 |
+| `escalation-ambiguous` | `target_ambiguous`（`flow-resume --pick @eN` 应答） | 一次性中文计算器 |
+
+全部只读。**必须跑在隔离状态目录**（覆盖 `LOCALAPPDATA`）并给校准工具
+传 `--root`——合成事件混进真实语料会带偏校准结论。种子模拟的是错误签名；
+真实的瞬态与后置失败来自实际应用状态。引擎侧接线由
+`actl-flow/tests/escalation_events.rs` 回归覆盖。
 
 ### 工具
 
-`cargo xtask escalate-calibrate [--root DIR] [--corpus FILE] [--requests FILE] [--report FILE]`
+`cargo xtask escalate-calibrate [--root DIR] [--stale-minutes N] [--corpus FILE] [--requests FILE] [--report FILE]`
 
-扫描 `%LOCALAPPDATA%/actl/flows/*/escalations.jsonl` + `state.json` + `history/`，
-产出：按 kind 的标签分布、接管延迟分桶（<30s / <5min / >5min）、覆盖面
-（已标注 / 未标注比），以及**判定模型与默认策略的混淆矩阵**——正面类是
-「本可以不惊动人」（确定性事实 `machine_recovered`），默认策略（一律交回人）
-在该类上的召回为 0，这正是判定层的潜在增量。
+扫描 `flows/*/escalations.jsonl` + `state.json` + `history/` 的续跑控制记录，
+产出：按 kind 的标签分布（含 `route_defect` 计数——同码三连是路线坏了，
+重试无用）、真人接管延迟分桶（<30s / <5min / >5min）、覆盖面，以及
+**判定模型与默认策略的混淆矩阵**——正面类是「本可以不惊动人」
+（`machine_recovered`），默认策略（一律交回人）在该类上的召回为 0，
+这正是判定层的潜在增量。报告的 `basis` 段声明本次的人来源与陈旧阈值。
 
-`--corpus` 导出语料（每行一条升级点 + 标签 + 判定卡），
+`--corpus` 导出语料（每行一条升级点 + 标签 + run 结局 + 判定卡），
 `--requests` 导出 System One 请求体——**与 decide 咨询同题**
 （提问构造在 `actl-core::systemone`），故语料标签可直接迁移到线上判定。
 
 ### 打标闭环
 
-模型打标走既有 decide 通道：把导出的卡交给 `actl decide --card <卡>`，
-答录进 `decision-audit.jsonl`（`responder=escalation`）；校准工具按 `card_id`
-join 审计行与语料，算出混淆矩阵与 P/R/F1。工具本身零网络——
-只有 decide 是出站触点。
+模型打标走既有 decide 通道：把升级事件流水的一行交给
+`actl decide --card <文件>`，答录进 `decision-audit.jsonl`
+（`responder=escalation`）；校准工具按 `card_id` join 审计行与语料，
+算出混淆矩阵与 P/R/F1。工具本身零网络——只有 decide 是出站触点。
+端点不可达时审计行带 `error`，校准不计为应答（`judge.judged` 保持 0）。
 
 ## 8. 本轮不做
 

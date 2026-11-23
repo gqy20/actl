@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料种子(docs/85 §6):只读步观察超时 → kind=observation_transient。
+# 无应用依赖。预期 status=paused,reason=action_failed(错误码 TIMEOUT,
+# read_only=true)。同一码连续三次失败后续缀 route_defect_suspected
+# (同码连续 ≥3 次=路线坏了,不是瞬态;用 flow-resume 两次复现)。
+version: 1
+name: escalation-seed-observation-transient
+steps:
+  - id: observe
+    title: 观察超时
+    run: {command: wait, args: [--window, ACTL-SEED-NO-SUCH-WINDOW, --timeout, '600']}

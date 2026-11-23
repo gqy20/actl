@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料种子(docs/85 §6):计划内人工检查点 → kind=human_checkpoint。
+# 只读、无应用依赖。预期 status=paused,reason=checkpoint;续跑后 completed。
+version: 1
+name: escalation-seed-checkpoint
+steps:
+  - id: observe
+    title: 只读观察
+    run: {command: status}
+  - id: review-point
+    title: 人工检查点
+    pause_before: true
+    run: {command: status}

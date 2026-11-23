@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料种子(docs/85 §6):前置检查未通过 → kind=precondition_failed。
+# 只读、无应用依赖。预期 status=paused,reason=precondition_failed;run 步
+# 不派发(保持 pending,无副作用)。
+version: 1
+name: escalation-seed-precondition
+steps:
+  - id: gated
+    title: 前置检查未通过
+    before: {command: wait, args: [--window, ACTL-SEED-NO-SUCH-WINDOW, --timeout, '600']}
+    run: {command: status}

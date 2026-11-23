@@ -2,36 +2,51 @@
 //!
 //! 语料来源三处,全部本地:
 //! - 升级事件流水(`flows/<id>/escalations.jsonl`)——typed 升级点;
-//! - run 存档(`flows/<id>/state.json`)——事后状态(完成/失败/仍开着);
-//! - 人机交接时间线(`history/`,task 槽 = run id)——控制记录(暂停/继续)。
+//! - run 存档(`flows/<id>/state.json`)——事后状态与最后更新时刻;
+//! - 控制记录(`history/*.jsonl` 里的 `control_request`,task 槽 = run id)——
+//!   续跑的时刻、来源(`signal_control`/`cli`)与阶段(requested/accepted/failed)。
 //!
 //! **零网络**:模型打标走既有 decide 通道(审计行 `responder=escalation`),
 //! 本工具只做确定性的语料构建与评估——ground truth 全部由落盘事实推导,
 //! 不用模型。
 //!
-//! 标注口径(docs/85 §7):
-//! - `resolved_by_human`:升级点之后有人接管(resume 控制记录)且 run 最终完成;
-//! - `machine_recovered`:无人接管而 run 自己走完了——这次升级本可以不惊动人;
-//! - `abandoned`:无人接管且 run 失败/停止——升级未被消费;
-//! - `still_open`:run 仍开着——未决,不计入语料(覆盖缺口)。
+//! 标注口径(docs/85 §7)——**标签只陈述落盘事实,不替事实做解释**:
+//! - `resolved_by_human`:升级点之后有**被接受的**续跑,且来源为显示端
+//!   (`signal_control`——人在面板点「继续」);
+//! - `resolved_by_caller`:有被接受的续跑但来源为 CLI——终端里的人与 agent
+//!   不可区分,**不计入**「是否需要人」的判定矩阵(真值未知不硬猜);
+//! - `machine_recovered`:无续跑而 run 自己走完——这次升级本可以不惊动人;
+//! - `abandoned`:无续跑且 run 失败/停止,或停在暂停/待核对超过陈旧阈值;
+//! - `still_open`:停在暂停/待核对且尚未超时——未决,不计语料。
+//!
+//! 已知局限:误触赦免(pardon)触发的自动续跑由显示端派发,来源同为
+//! `signal_control`——会被记成 `resolved_by_human`。来源是调用方自报字段
+//! (`source_verified=false`),按诚实调用方假设。
 
 use crate::{Args, Result, io};
-use actl_core::escalation::{Disposition, EscalationEvent, EscalationKind};
-use actl_core::history;
+use actl_core::escalation::EscalationEvent;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+
+/// 停在暂停/待核对的 run 多久没动即视为弃置(分钟;`--stale-minutes` 可调)。
+const DEFAULT_STALE_MINUTES: u64 = 24 * 60;
+/// 控制记录里代表"显示端面板"的来源值——人点「继续」的唯一诚实信号。
+const HUMAN_SOURCE: &str = "signal_control";
 
 /// 语料条目的确定性标签。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Label {
-    /// 人接管后 run 完成——升级必要。
+    /// 升级点之后有被接受的续跑,来源为显示端面板。
     ResolvedByHuman,
-    /// 无人接管而 run 自己走完——升级本可以不惊动人。
+    /// 有被接受的续跑,来源为 CLI(人或 agent 不可区分)。
+    ResolvedByCaller,
+    /// 无续跑而 run 自己走完——升级本可以不惊动人。
     MachineRecovered,
-    /// 无人接管且 run 失败/停止——升级未被消费。
+    /// 无续跑且 run 失败/停止,或停太久没人管——升级未被消费。
     Abandoned,
-    /// run 仍开着——未决,不计语料。
+    /// 停在暂停/待核对且尚未超时——未决,不计语料。
     StillOpen,
 }
 
@@ -39,24 +54,46 @@ impl Label {
     fn as_str(self) -> &'static str {
         match self {
             Self::ResolvedByHuman => "resolved_by_human",
+            Self::ResolvedByCaller => "resolved_by_caller",
             Self::MachineRecovered => "machine_recovered",
             Self::Abandoned => "abandoned",
             Self::StillOpen => "still_open",
         }
     }
 
-    /// 是否进入语料(未决条目是覆盖缺口,不是标签)。
+    /// 是否有确定结局(未决条目是覆盖缺口,不是标签)。
     fn labeled(self) -> bool {
         !matches!(self, Self::StillOpen)
     }
+
+    /// 「是否需要人」的真值是否确定——CLI 续跑分不清人与 agent,不进矩阵。
+    fn human_need_known(self) -> bool {
+        !matches!(self, Self::StillOpen | Self::ResolvedByCaller)
+    }
+}
+
+/// 一次续跑请求的控制记录:时刻、来源、是否被接受。
+struct ResumeRecord {
+    ts_ms: u64,
+    source: String,
+    accepted: bool,
 }
 
 /// 语料条目:一次升级事件 + 确定性标签 + 接管延迟。
 struct Entry {
     run_id: String,
+    run_status: Option<String>,
     event: EscalationEvent,
     label: Label,
     latency_ms: Option<u64>,
+}
+
+/// 一个 run 的落盘事实:升级流水 + 事后状态 + 最后更新时刻。
+struct RunFacts {
+    id: String,
+    events: Vec<EscalationEvent>,
+    status: Option<String>,
+    updated_ms: Option<u64>,
 }
 
 /// 判定模型对该升级点的应答(取自 decide 审计行,responder=escalation)。
@@ -78,11 +115,12 @@ pub fn run(args: &Args) -> Result<Value> {
                 .as_ref(),
         ),
     );
-    let flows = root.join("flows");
-    let mut entries: Vec<Entry> = Vec::new();
+    let stale_minutes = args.number("stale-minutes", DEFAULT_STALE_MINUTES, 0, 525_600)?;
+    let now_ms = actl_core::state::unix_ms();
+    let mut runs: Vec<RunFacts> = Vec::new();
     let mut runs_scanned = 0usize;
     let mut runs_without_ledger = 0usize;
-    if let Ok(dirs) = std::fs::read_dir(&flows) {
+    if let Ok(dirs) = std::fs::read_dir(root.join("flows")) {
         let mut ids: Vec<PathBuf> = dirs
             .filter_map(|entry| entry.ok().map(|e| e.path()))
             .filter(|path| path.is_dir())
@@ -98,27 +136,38 @@ pub fn run(args: &Args) -> Result<Value> {
                 runs_without_ledger += 1;
                 continue;
             }
-            let status = read_status(&dir.join("state.json"));
-            let resumes = read_resumes(&root, run_id);
-            for event in events {
-                let at = event.ts_ms;
-                let latency = resumes
-                    .iter()
-                    .find(|ts| **ts >= at)
-                    .map(|ts| ts.saturating_sub(at));
-                let label = match (latency, status.as_deref()) {
-                    (Some(_), _) => Label::ResolvedByHuman,
-                    (None, Some("completed")) => Label::MachineRecovered,
-                    (None, Some("failed")) | (None, Some("stopped")) => Label::Abandoned,
-                    _ => Label::StillOpen,
-                };
-                entries.push(Entry {
-                    run_id: run_id.to_owned(),
-                    event,
-                    label,
-                    latency_ms: latency,
-                });
-            }
+            let (status, updated_ms) = read_state(&dir.join("state.json"));
+            runs.push(RunFacts {
+                id: run_id.to_owned(),
+                events,
+                status,
+                updated_ms,
+            });
+        }
+    }
+    let run_ids: BTreeSet<String> = runs.iter().map(|run| run.id.clone()).collect();
+    let controls = read_control_records(&root, &run_ids);
+    let stale_after_ms = stale_minutes * 60_000;
+    let mut entries: Vec<Entry> = Vec::new();
+    for run in runs {
+        let empty: Vec<ResumeRecord> = Vec::new();
+        let resumes = controls.get(&run.id).unwrap_or(&empty);
+        let age_ms = run.updated_ms.map(|at| now_ms.saturating_sub(at));
+        for event in run.events {
+            let (label, latency_ms) = label_of(
+                event.ts_ms,
+                resumes,
+                run.status.as_deref(),
+                age_ms,
+                stale_after_ms,
+            );
+            entries.push(Entry {
+                run_id: run.id.clone(),
+                run_status: run.status.clone(),
+                event,
+                label,
+                latency_ms,
+            });
         }
     }
     entries.sort_by(|a, b| {
@@ -128,7 +177,14 @@ pub fn run(args: &Args) -> Result<Value> {
             .then(a.event.card.card_id.cmp(&b.event.card.card_id))
     });
     let audit = read_audit(&root.join("decision-audit.jsonl"));
-    let report = build_report(&entries, &audit, runs_scanned, runs_without_ledger, &root);
+    let report = build_report(
+        &entries,
+        &audit,
+        runs_scanned,
+        runs_without_ledger,
+        &root,
+        stale_minutes,
+    );
     if let Some(path) = args.value_opt("corpus") {
         write_corpus(Path::new(path), &entries)?;
     }
@@ -152,32 +208,120 @@ fn read_events(path: &Path) -> Vec<EscalationEvent> {
         .collect()
 }
 
-/// 读 run 的事后状态(完成/失败/仍开着)。
-fn read_status(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    value["status"].as_str().map(str::to_owned)
+/// 读 run 的事后状态(完成/失败/仍开着)与最后更新时刻。
+fn read_state(path: &Path) -> (Option<String>, Option<u64>) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (None, None);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return (None, None);
+    };
+    (
+        value["status"].as_str().map(str::to_owned),
+        value["updated_ms"].as_u64(),
+    )
 }
 
-/// 读人机交接时间线里的"继续"时刻(控制记录 task 槽 = run id)。
-fn read_resumes(root: &Path, run_id: &str) -> Vec<u64> {
-    let Ok(timeline) = history::read_timeline(root, Some(run_id), 2000) else {
-        return Vec::new();
-    };
-    let Some(events) = timeline["events"].as_array() else {
-        return Vec::new();
-    };
-    let mut resumes: Vec<u64> = events
+/// 确定性标注(纯函数):先看升级点之后有没有**被接受的**续跑——有则按来源
+/// 分人/调用方;没有才看 run 的结局。仅请求过或失败的续跑不算接管。
+fn label_of(
+    event_ts: u64,
+    resumes: &[ResumeRecord],
+    status: Option<&str>,
+    age_ms: Option<u64>,
+    stale_after_ms: u64,
+) -> (Label, Option<u64>) {
+    if let Some(resume) = resumes
         .iter()
-        .filter(|event| event["event"].as_str() == Some("control_request"))
-        .filter(|event| event["data"]["action"].as_str() == Some("resume"))
-        .filter_map(|event| event["ts_ms"].as_u64())
-        .collect();
-    resumes.sort_unstable();
-    resumes
+        .filter(|record| record.accepted && record.ts_ms >= event_ts)
+        .min_by_key(|record| record.ts_ms)
+    {
+        let label = if resume.source == HUMAN_SOURCE {
+            Label::ResolvedByHuman
+        } else {
+            Label::ResolvedByCaller
+        };
+        return (label, Some(resume.ts_ms - event_ts));
+    }
+    let label = match status {
+        Some("completed") => Label::MachineRecovered,
+        Some("failed") | Some("stopped") => Label::Abandoned,
+        _ if age_ms.is_some_and(|age| age >= stale_after_ms) => Label::Abandoned,
+        _ => Label::StillOpen,
+    };
+    (label, None)
+}
+
+/// 单遍扫描 history/,按 task 槽(= run id)归集续跑控制记录。
+///
+/// 读首行的 `task_id` 即可判断归属,命中才读全文。不走时间线接口的最新
+/// N 条窗口:流程步骤的日志同挂 run id,长流程里早期的人工接管记录会被
+/// 窗口挤掉(2026-11-23 种子实跑实证)。
+fn read_control_records(
+    root: &Path,
+    run_ids: &BTreeSet<String>,
+) -> BTreeMap<String, Vec<ResumeRecord>> {
+    let mut out: BTreeMap<String, Vec<ResumeRecord>> = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(root.join("history")) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|e| e == "jsonl")
+            || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut lines = BufReader::new(file).lines();
+        let Some(Ok(first)) = lines.next() else {
+            continue;
+        };
+        let Ok(header) = serde_json::from_str::<Value>(&first) else {
+            continue;
+        };
+        let Some(run_id) = header["task_id"].as_str() else {
+            continue;
+        };
+        if !run_ids.contains(run_id) {
+            continue;
+        }
+        let records = out.entry(run_id.to_owned()).or_default();
+        for line in std::iter::once(Ok(first)).chain(lines) {
+            let Ok(line) = line else {
+                break;
+            };
+            if let Some(record) = control_record(&line) {
+                records.push(record);
+            }
+        }
+        records.sort_by_key(|record| record.ts_ms);
+    }
+    out
+}
+
+/// 单行日志 → 续跑控制记录(非续跑请求返回 None)。
+fn control_record(line: &str) -> Option<ResumeRecord> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value["event"].as_str() != Some("control_request")
+        || value["data"]["action"].as_str() != Some("resume")
+    {
+        return None;
+    }
+    Some(ResumeRecord {
+        ts_ms: value["ts_ms"].as_u64()?,
+        source: value["data"]["source"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned(),
+        accepted: value["data"]["stage"].as_str() == Some("accepted"),
+    })
 }
 
 /// 读 decide 审计行里的升级判定应答(responder=escalation)。
+/// provider 报错的行不是应答——不进矩阵。
 fn read_audit(path: &Path) -> BTreeMap<String, JudgeAnswer> {
     let mut answers = BTreeMap::new();
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -187,7 +331,7 @@ fn read_audit(path: &Path) -> BTreeMap<String, JudgeAnswer> {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if value["responder"].as_str() != Some("escalation") {
+        if value["responder"].as_str() != Some("escalation") || value.get("error").is_some() {
             continue;
         }
         let Some(card_id) = value["card_id"].as_str() else {
@@ -213,22 +357,31 @@ fn build_report(
     runs_scanned: usize,
     runs_without_ledger: usize,
     root: &Path,
+    stale_minutes: u64,
 ) -> Value {
     let mut kinds: BTreeMap<&str, KindStat> = BTreeMap::new();
     let mut latency = LatencyStat::default();
     let mut labeled = 0usize;
     let mut unlabeled = 0usize;
+    let mut caller_resolved = 0usize;
     let mut confusion = Confusion::default();
     for entry in entries {
         let stat = kinds.entry(entry.event.card.kind.as_str()).or_default();
         stat.count += 1;
         *stat.labels.entry(entry.label.as_str()).or_insert(0) += 1;
+        if entry.event.card.route_defect {
+            stat.route_defect += 1;
+        }
         if entry.label.labeled() {
             labeled += 1;
         } else {
             unlabeled += 1;
         }
-        if let Some(ms) = entry.latency_ms {
+        if entry.label == Label::ResolvedByCaller {
+            caller_resolved += 1;
+        }
+        // 接管延迟只对真人有意义——CLI 续跑的分不清人与 agent。
+        if let (Label::ResolvedByHuman, Some(ms)) = (entry.label, entry.latency_ms) {
             latency.observed += 1;
             if ms < 30_000 {
                 latency.under_30s += 1;
@@ -238,9 +391,11 @@ fn build_report(
                 latency.over_5min += 1;
             }
         }
-        // 判定模型 vs 确定性事实:只统计有标签且有应答的条目。
-        if let (Some(answer), true) = (audit.get(&entry.event.card.card_id), entry.label.labeled())
-        {
+        // 判定模型 vs 确定性事实:只统计真值确定且有应答的条目。
+        if let (Some(answer), true) = (
+            audit.get(&entry.event.card.card_id),
+            entry.label.human_need_known(),
+        ) {
             let predicts_machine = answer.choice.as_deref() == Some("machine_retry");
             let truth_unnecessary = entry.label == Label::MachineRecovered;
             match (predicts_machine, truth_unnecessary) {
@@ -261,13 +416,16 @@ fn build_report(
     let kind_rows: Vec<Value> = kinds
         .iter()
         .map(|(kind, stat)| {
+            let count = |label: &str| stat.labels.get(label).copied().unwrap_or(0);
             json!({
                 "kind": kind,
                 "count": stat.count,
-                "resolved_by_human": stat.labels.get("resolved_by_human").copied().unwrap_or(0),
-                "machine_recovered": stat.labels.get("machine_recovered").copied().unwrap_or(0),
-                "abandoned": stat.labels.get("abandoned").copied().unwrap_or(0),
-                "still_open": stat.labels.get("still_open").copied().unwrap_or(0),
+                "resolved_by_human": count("resolved_by_human"),
+                "resolved_by_caller": count("resolved_by_caller"),
+                "machine_recovered": count("machine_recovered"),
+                "abandoned": count("abandoned"),
+                "still_open": count("still_open"),
+                "route_defect": stat.route_defect,
             })
         })
         .collect();
@@ -275,6 +433,10 @@ fn build_report(
     json!({
         "version": 1,
         "root": root.to_string_lossy(),
+        "basis": {
+            "human_source": HUMAN_SOURCE,
+            "stale_minutes": stale_minutes,
+        },
         "runs_scanned": runs_scanned,
         "runs_without_ledger": runs_without_ledger,
         "events": total,
@@ -288,6 +450,7 @@ fn build_report(
         "coverage": {
             "labeled": labeled,
             "unlabeled": unlabeled,
+            "resolved_by_caller": caller_resolved,
             "labeled_ratio": if total == 0 { 0.0 } else { labeled as f64 / total as f64 },
         },
         "judge": confusion.to_value(),
@@ -298,6 +461,7 @@ fn build_report(
 struct KindStat {
     count: usize,
     labels: BTreeMap<&'static str, usize>,
+    route_defect: usize,
 }
 
 #[derive(Default)]
@@ -361,12 +525,13 @@ impl Confusion {
     }
 }
 
-/// 语料导出:每行一条升级点 + 标签 + 判定卡(可直接喂 decide 咨询)。
+/// 语料导出:每行一条升级点 + 标签 + run 结局 + 判定卡(可直接喂 decide 咨询)。
 fn write_corpus(path: &Path, entries: &[Entry]) -> Result<()> {
     let mut text = String::new();
     for entry in entries {
         let line = json!({
             "run_id": entry.run_id,
+            "run_status": entry.run_status,
             "card_id": entry.event.card.card_id,
             "kind": entry.event.card.kind.as_str(),
             "step": entry.event.card.step_id,
@@ -406,28 +571,12 @@ fn write_requests(path: &Path, entries: &[Entry]) -> Result<()> {
     std::fs::write(path, text).map_err(io)
 }
 
-/// 处置名(供报告引用;与 actl-core::escalation 同名)。
-#[allow(dead_code)]
-fn disposition_names() -> [&'static str; 4] {
-    [
-        Disposition::EscalateToHuman.as_str(),
-        Disposition::MachineRetry.as_str(),
-        Disposition::ObserveMore.as_str(),
-        Disposition::Abort.as_str(),
-    ]
-}
-
-/// 分类学全集(供报告校验语料覆盖)。
-#[allow(dead_code)]
-fn kinds() -> &'static [EscalationKind] {
-    EscalationKind::all()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use actl_core::escalation::EscalationKind;
 
-    fn event(kind: EscalationKind, ts_ms: u64) -> EscalationEvent {
+    fn event_of(kind: EscalationKind, ts_ms: u64, route_defect: bool) -> EscalationEvent {
         let card = actl_core::escalation::build_card(&actl_core::escalation::CardInput {
             run_id: "run-1",
             step_id: "step-1",
@@ -441,21 +590,164 @@ mod tests {
                 ..actl_core::escalation::StepContext::default()
             },
             declared_escalates: true,
-            route_defect: false,
+            route_defect,
         })
         .expect("card builds");
         EscalationEvent::from_card(&card, ts_ms)
     }
 
+    fn event(kind: EscalationKind, ts_ms: u64) -> EscalationEvent {
+        event_of(kind, ts_ms, false)
+    }
+
+    fn resume(ts_ms: u64, source: &str, accepted: bool) -> ResumeRecord {
+        ResumeRecord {
+            ts_ms,
+            source: source.into(),
+            accepted,
+        }
+    }
+
     #[test]
     fn labels_are_derived_from_the_reported_facts() {
-        assert!(Label::ResolvedByHuman.labeled());
-        assert!(Label::MachineRecovered.labeled());
-        assert!(Label::Abandoned.labeled());
+        for label in [
+            Label::ResolvedByHuman,
+            Label::ResolvedByCaller,
+            Label::MachineRecovered,
+            Label::Abandoned,
+        ] {
+            assert!(label.labeled(), "{label:?} has a determined outcome");
+        }
         assert!(
             !Label::StillOpen.labeled(),
             "an unresolved upgrade is a coverage gap, not a label"
         );
+        assert!(
+            !Label::ResolvedByCaller.human_need_known(),
+            "a CLI resume cannot tell a human from an agent"
+        );
+        assert!(Label::ResolvedByHuman.human_need_known());
+        assert!(Label::MachineRecovered.human_need_known());
+        assert!(Label::Abandoned.human_need_known());
+    }
+
+    #[test]
+    fn only_an_accepted_resume_is_a_takeover_and_the_source_decides_who() {
+        let resumes = [
+            resume(10_000, "cli", false),
+            resume(20_000, HUMAN_SOURCE, true),
+        ];
+        assert_eq!(
+            label_of(1_000, &resumes, Some("completed"), None, u64::MAX),
+            (Label::ResolvedByHuman, Some(19_000)),
+            "the accepted record decides; the bare request is skipped"
+        );
+        let resumes = [resume(20_000, "cli", true)];
+        assert_eq!(
+            label_of(1_000, &resumes, Some("completed"), None, u64::MAX),
+            (Label::ResolvedByCaller, Some(19_000))
+        );
+    }
+
+    #[test]
+    fn a_resume_that_only_requested_or_failed_is_not_a_takeover() {
+        let resumes = [
+            resume(20_000, HUMAN_SOURCE, false),
+            resume(30_000, "cli", false),
+        ];
+        assert_eq!(
+            label_of(1_000, &resumes, Some("paused"), Some(60_000), 3_600_000),
+            (Label::StillOpen, None)
+        );
+    }
+
+    #[test]
+    fn a_resume_before_the_event_does_not_resolve_it() {
+        let resumes = [resume(500, HUMAN_SOURCE, true)];
+        assert_eq!(
+            label_of(1_000, &resumes, Some("paused"), Some(60_000), 3_600_000),
+            (Label::StillOpen, None)
+        );
+    }
+
+    #[test]
+    fn an_untouched_pause_turns_abandoned_once_it_goes_stale() {
+        for status in ["paused", "needs_review", "running"] {
+            assert_eq!(
+                label_of(1_000, &[], Some(status), Some(60_000), 3_600_000),
+                (Label::StillOpen, None),
+                "{status}: fresh runs are still open"
+            );
+            assert_eq!(
+                label_of(1_000, &[], Some(status), Some(3_600_000), 3_600_000),
+                (Label::Abandoned, None),
+                "{status}: stale runs are abandoned"
+            );
+        }
+        assert_eq!(
+            label_of(1_000, &[], None, None, 0),
+            (Label::StillOpen, None),
+            "an unreadable state stays unknown — never guessed into a label"
+        );
+    }
+
+    #[test]
+    fn final_outcomes_label_runs_nobody_resumed() {
+        assert_eq!(
+            label_of(1_000, &[], Some("completed"), None, 0),
+            (Label::MachineRecovered, None)
+        );
+        for status in ["failed", "stopped"] {
+            assert_eq!(
+                label_of(1_000, &[], Some(status), Some(0), u64::MAX),
+                (Label::Abandoned, None)
+            );
+        }
+    }
+
+    #[test]
+    fn control_records_are_bucketed_by_run_and_survive_a_corrupt_neighbour() {
+        let root = std::env::temp_dir().join(format!(
+            "devtools-escalation-controls-{}",
+            actl_core::snapshot::new_snapshot_id()
+        ));
+        let history = root.join("history");
+        std::fs::create_dir_all(&history).unwrap();
+        let record = |task: &str, source: &str, stage: &str| {
+            format!(
+                "{{\"version\":1,\"task_id\":\"{task}\",\"seq\":1,\"ts_ms\":5000,\"event\":\"call_started\"}}\n\
+                 {{\"version\":1,\"task_id\":\"{task}\",\"seq\":2,\"ts_ms\":6000,\"event\":\"control_request\",\"data\":{{\"action\":\"resume\",\"source\":\"{source}\",\"stage\":\"{stage}\"}}}}\n"
+            )
+        };
+        std::fs::write(
+            history.join("control-a.jsonl"),
+            record("run-1", "cli", "requested"),
+        )
+        .unwrap();
+        std::fs::write(
+            history.join("control-b.jsonl"),
+            record("run-1", HUMAN_SOURCE, "accepted"),
+        )
+        .unwrap();
+        std::fs::write(
+            history.join("control-c.jsonl"),
+            record("run-2", HUMAN_SOURCE, "accepted"),
+        )
+        .unwrap();
+        std::fs::write(history.join("broken.jsonl"), "{not json\n").unwrap();
+        std::fs::write(
+            history.join("control-d.txt"),
+            record("run-1", "cli", "accepted"),
+        )
+        .unwrap();
+        let scoped: BTreeSet<String> = ["run-1".to_owned()].into_iter().collect();
+        let found = read_control_records(&root, &scoped);
+        let run_1 = &found["run-1"];
+        assert_eq!(run_1.len(), 2, "only run-1's journals are read");
+        assert_eq!(run_1.iter().filter(|r| r.accepted).count(), 1);
+        assert_eq!(run_1[1].source, HUMAN_SOURCE, "sorted by time");
+        assert!(!found.contains_key("run-2"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -492,9 +784,70 @@ mod tests {
 
     #[test]
     fn an_empty_corpus_reports_zero_coverage_rather_than_a_division_error() {
-        let report = build_report(&[], &BTreeMap::new(), 0, 0, Path::new("."));
+        let report = build_report(
+            &[],
+            &BTreeMap::new(),
+            0,
+            0,
+            Path::new("."),
+            DEFAULT_STALE_MINUTES,
+        );
         assert_eq!(report["events"], 0);
         assert_eq!(report["coverage"]["labeled_ratio"], 0.0);
         assert_eq!(report["judge"]["judged"], 0);
+        assert_eq!(report["basis"]["stale_minutes"], 1440);
+        assert_eq!(report["basis"]["human_source"], HUMAN_SOURCE);
+    }
+
+    #[test]
+    fn caller_resolutions_stay_out_of_the_matrix_and_route_defects_are_counted() {
+        let mut audit: BTreeMap<String, JudgeAnswer> = BTreeMap::new();
+        let caller = event_of(EscalationKind::ObservationTransient, 1_000, true);
+        let human = event_of(EscalationKind::UnknownPopup, 2_000, false);
+        for card in [&caller.card, &human.card] {
+            audit.insert(
+                card.card_id.clone(),
+                JudgeAnswer {
+                    choice: Some("machine_retry".into()),
+                    abstain: None,
+                    confidence: Some(0.9),
+                },
+            );
+        }
+        let entries = [
+            Entry {
+                run_id: "run-1".into(),
+                run_status: Some("paused".into()),
+                event: caller,
+                label: Label::ResolvedByCaller,
+                latency_ms: Some(500),
+            },
+            Entry {
+                run_id: "run-2".into(),
+                run_status: Some("paused".into()),
+                event: human,
+                label: Label::Abandoned,
+                latency_ms: None,
+            },
+        ];
+        let report = build_report(&entries, &audit, 2, 0, Path::new("."), 0);
+        assert_eq!(
+            report["judge"]["judged"], 1,
+            "only the caller-resolved one is excluded"
+        );
+        assert_eq!(report["judge"]["confusion"]["fp"], 1);
+        assert_eq!(
+            report["latency"]["observed"], 0,
+            "CLI latency is not human latency"
+        );
+        assert_eq!(report["coverage"]["resolved_by_caller"], 1);
+        let transient = report["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "observation_transient")
+            .unwrap();
+        assert_eq!(transient["resolved_by_caller"], 1);
+        assert_eq!(transient["route_defect"], 1);
     }
 }

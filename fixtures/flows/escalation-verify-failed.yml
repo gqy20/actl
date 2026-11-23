@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料种子(docs/85 §6):后置条件不成立 → kind=verification_failed。
+# 只读、无应用依赖。预期 status=needs_review,reason=verification_failed
+# (错误码 TIMEOUT)。种子模拟的是错误签名;真实后置失败来自实际应用状态。
+version: 1
+name: escalation-seed-verify-failed
+steps:
+  - id: check
+    title: 后置条件不成立
+    run: {command: status}
+    verify: {command: wait, args: [--window, ACTL-SEED-NO-SUCH-WINDOW, --timeout, '600']}

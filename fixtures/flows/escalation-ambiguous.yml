@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料种子(docs/85 §6):同角色多命中 → kind=target_ambiguous。
+# 只读。前置:已打开标题唯一的一次性中文计算器(勿用含用户算式的计算器)。
+# 预期 status=needs_review,reason=ambiguous_target:pick-button,步保持
+# pending(零派发);flow-status 给出候选与 flow-resume --pick @eN 应答命令。
+# 选择器用 role:Button——候选带可重放的 @eN 引用;严格形态
+# uia:{"match":{"role":"Button"}} 同样多命中但候选不带引用,走不了 pick。
+version: 1
+name: escalation-seed-ambiguous
+steps:
+  - id: pick-button
+    title: 同角色多命中
+    run:
+      command: get
+      args: ['role:Button', --app, 计算器, --property, name]

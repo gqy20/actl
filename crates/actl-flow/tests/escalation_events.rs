@@ -1,28 +1,39 @@
-//! 升级事件留痕接线:升级点 → typed 事件(docs/06 §7.9 增补面)。
+//! 升级事件留痕接线:升级点 → typed 事件(docs/06 §7.11)。
 //!
-//! 断言三件事:升级点落的事件分类正确(读侧/写侧分家)、非升级面不产事件、
-//! 流水 append-only 往返与上限如实报告。
+//! 覆盖 2026-11-23 种子实跑在真实引擎上验证过的接线:写步失败(结果不确定)、
+//! 读步失败(观察瞬态)、同码三连(路线缺陷)、前置检查未过、后置条件未成立、
+//! 歧义候选(零派发 + pick 应答)、交接被拒(动作未开始/可能已生效)、
+//! 干净运行不产事件;以及流水 append-only 往返与上限如实报告。
 
 use actl_core::escalation::{EscalationEvent, EscalationKind};
 use actl_core::{CtlError, ErrorCode};
 use actl_flow::{engine::*, store::Store, *};
+use serde_json::json;
 use std::cell::RefCell;
 
-/// 升级事件测试宿主:可编程失败 + 事件记录。
+/// 升级事件测试宿主:按调用可编程的失败 + 调用/事件记录。
 struct EscalationHost {
     calls: Vec<String>,
     events: RefCell<Vec<EscalationEvent>>,
-    fail_with: Option<ErrorCode>,
+    fail: fn(&Invocation) -> Option<CtlError>,
     read_only: fn(&Invocation) -> bool,
 }
 
 impl Host for EscalationHost {
     fn execute(&mut self, call: &Invocation) -> Result<(), CtlError> {
-        self.calls.push(call.command.clone());
-        match self.fail_with {
-            Some(code) => Err(CtlError::new(code, "injected failure")),
+        self.calls
+            .push(format!("{} {}", call.command, call.args.join(" ")));
+        match (self.fail)(call) {
+            Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+    fn execute_snapshot(
+        &mut self,
+        args: Vec<String>,
+    ) -> Result<(String, serde_json::Value), CtlError> {
+        self.calls.push(format!("snapshot {}", args.join(" ")));
+        Ok(("snap-ambiguous-1".into(), json!({})))
     }
     fn read_only(&self, call: &Invocation) -> bool {
         (self.read_only)(call)
@@ -36,11 +47,85 @@ impl Host for EscalationHost {
     }
 }
 
+fn never(_call: &Invocation) -> Option<CtlError> {
+    None
+}
+fn fail_assertion(_call: &Invocation) -> Option<CtlError> {
+    Some(CtlError::new(
+        ErrorCode::AssertionFailed,
+        "injected failure",
+    ))
+}
+fn fail_timeout(_call: &Invocation) -> Option<CtlError> {
+    Some(CtlError::new(ErrorCode::Timeout, "injected timeout"))
+}
+fn fail_not_found(_call: &Invocation) -> Option<CtlError> {
+    Some(CtlError::new(ErrorCode::NotFound, "injected not found"))
+}
+fn fail_verify_only(call: &Invocation) -> Option<CtlError> {
+    (call.command == "verify").then(|| CtlError::new(ErrorCode::Timeout, "verify timeout"))
+}
+fn ambiguous_get(call: &Invocation) -> Option<CtlError> {
+    (call.command == "get").then(|| {
+        CtlError::with_evidence(
+            ErrorCode::Ambiguous,
+            "multi-match",
+            json!({"candidates": [
+                {"ref": "@e1", "role": "Button", "name": "甲"},
+                {"ref": "@e2", "role": "Button", "name": "乙"},
+            ]}),
+        )
+    })
+}
+fn handoff_error(reason: &str, action_started: bool) -> CtlError {
+    CtlError::with_evidence(
+        ErrorCode::NotActionable,
+        "handoff refused",
+        json!({
+            "stage": "handoff",
+            "reason": reason,
+            "action_started": action_started,
+            "retry_input": false,
+        }),
+    )
+}
+fn handoff_refused_before_the_action(call: &Invocation) -> Option<CtlError> {
+    (call.command == "write").then(|| handoff_error("user_deferred", false))
+}
+fn handoff_lost_after_the_action_started(call: &Invocation) -> Option<CtlError> {
+    (call.command == "write").then(|| handoff_error("human_takeover_or_grant_expired", true))
+}
+
+fn write_only(_call: &Invocation) -> bool {
+    false
+}
+fn reads(call: &Invocation) -> bool {
+    matches!(call.command.as_str(), "status" | "get" | "verify" | "wait")
+}
+fn snapshot_only(call: &Invocation) -> bool {
+    call.command == "snapshot"
+}
+
+fn host(
+    fail: fn(&Invocation) -> Option<CtlError>,
+    read_only: fn(&Invocation) -> bool,
+) -> EscalationHost {
+    EscalationHost {
+        calls: Vec::new(),
+        events: RefCell::new(Vec::new()),
+        fail,
+        read_only,
+    }
+}
+
+fn plan_from(yaml: &str) -> Plan {
+    parse(yaml).expect("plan parses")
+}
+
 fn plan_with(run_call: &str) -> Plan {
-    parse(&format!(
+    plan_from(&format!(
         "version: 1\nname: EscalationProbe\nsteps:\n - id: w1\n   title: W\n   run: {run_call}\n"
     ))
-    .expect("plan parses")
 }
 
 fn setup(plan: &Plan) -> (std::path::PathBuf, Store, Run) {
@@ -53,24 +138,11 @@ fn setup(plan: &Plan) -> (std::path::PathBuf, Store, Run) {
     (root, store, run)
 }
 
-fn write_only(_call: &Invocation) -> bool {
-    false
-}
-
-fn read_only_command(call: &Invocation) -> bool {
-    call.command == "snapshot"
-}
-
 #[test]
 fn a_failed_write_is_recorded_as_an_uncertain_write() {
     let plan = plan_with("{command: write, args: [--app, myapp]}");
     let (root, store, mut run) = setup(&plan);
-    let mut host = EscalationHost {
-        calls: Vec::new(),
-        events: RefCell::new(Vec::new()),
-        fail_with: Some(ErrorCode::AssertionFailed),
-        read_only: write_only,
-    };
+    let mut host = host(fail_assertion, write_only);
     execute(&plan, &mut run, &store, &mut host, None, None).expect("run ends");
     assert_eq!(run.status, Status::Paused);
     let events = host.events.borrow();
@@ -92,20 +164,173 @@ fn a_failed_write_is_recorded_as_an_uncertain_write() {
 fn a_failed_read_is_recorded_as_an_observation_transient() {
     let plan = plan_with("{command: snapshot}");
     let (root, store, mut run) = setup(&plan);
-    let mut host = EscalationHost {
-        calls: Vec::new(),
-        events: RefCell::new(Vec::new()),
-        fail_with: Some(ErrorCode::StaleRef),
-        read_only: read_only_command,
-    };
+    let mut host = host(fail_timeout, snapshot_only);
     execute(&plan, &mut run, &store, &mut host, None, None).expect("run ends");
     assert_eq!(run.status, Status::Paused);
     let events = host.events.borrow();
     assert_eq!(events.len(), 1);
     let card = &events[0].card;
     assert_eq!(card.kind, EscalationKind::ObservationTransient);
+    assert_eq!(card.error_code, Some(ErrorCode::Timeout));
     assert!(card.read_only);
     assert!(!card.side_effect_possible);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_third_same_code_failure_flags_a_route_defect() {
+    // 同码连续三次 = 路线坏了,不是瞬态——第三次事件带 route_defect,
+    // 前两次不带(种子 escalation-observation-transient 实跑形态)。
+    let plan = plan_with("{command: wait, args: [--window, NOPE, --timeout, '600']}");
+    let (root, store, mut run) = setup(&plan);
+    let mut host = host(fail_timeout, reads);
+    for attempt in 1..=3 {
+        execute(&plan, &mut run, &store, &mut host, None, None).expect("run pauses");
+        assert_eq!(run.status, Status::Paused);
+        assert_eq!(run.steps[0].attempts, attempt);
+    }
+    assert_eq!(
+        run.reason.as_deref(),
+        Some("action_failed;route_defect_suspected")
+    );
+    let events = host.events.borrow();
+    assert_eq!(events.len(), 3, "each pause is one upgrade point");
+    assert!(!events[0].card.route_defect && !events[1].card.route_defect);
+    assert!(events[2].card.route_defect);
+    assert_ne!(
+        events[0].card.card_id, events[1].card.card_id,
+        "the attempt index keeps repeated pauses distinct"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_failed_precondition_is_recorded_and_the_step_is_never_dispatched() {
+    let plan = plan_from(
+        "version: 1\nname: EscalationProbe\nsteps:\n - id: w1\n   title: W\n   \
+         before: {command: verify, args: [--exists, 'id:nope', --app, myapp]}\n   \
+         run: {command: status}\n",
+    );
+    let (root, store, mut run) = setup(&plan);
+    let mut host = host(fail_not_found, reads);
+    execute(&plan, &mut run, &store, &mut host, None, None).expect("run pauses");
+    assert_eq!(run.status, Status::Paused);
+    assert_eq!(run.reason.as_deref(), Some("precondition_failed"));
+    assert_eq!(run.steps[0].status, StepStatus::Pending);
+    assert_eq!(run.steps[0].attempts, 0, "the run step is never dispatched");
+    assert_eq!(
+        host.calls,
+        vec!["verify --exists id:nope --app myapp".to_owned()]
+    );
+    let events = host.events.borrow();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].card.kind, EscalationKind::PreconditionFailed);
+    assert_eq!(events[0].card.phase, "before");
+    assert_eq!(events[0].card.error_code, Some(ErrorCode::NotFound));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_failed_postcondition_is_recorded_as_verification_failed() {
+    let plan = plan_from(
+        "version: 1\nname: EscalationProbe\nsteps:\n - id: w1\n   title: W\n   \
+         run: {command: status}\n   \
+         verify: {command: verify, args: [--exists, 'id:nope', --app, myapp]}\n",
+    );
+    let (root, store, mut run) = setup(&plan);
+    let mut host = host(fail_verify_only, reads);
+    execute(&plan, &mut run, &store, &mut host, None, None).expect("run stops");
+    assert_eq!(run.status, Status::NeedsReview);
+    assert_eq!(run.reason.as_deref(), Some("verification_failed"));
+    let events = host.events.borrow();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].card.kind, EscalationKind::VerificationFailed);
+    assert_eq!(events[0].card.phase, "verify");
+    assert_eq!(events[0].card.error_code, Some(ErrorCode::Timeout));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_ambiguous_target_is_recorded_without_dispatch_and_answers_to_pick() {
+    let plan = plan_with("{command: get, args: ['name:项', --app, myapp, --property, name]}");
+    let (root, store, mut run) = setup(&plan);
+    let mut host = host(ambiguous_get, reads);
+    execute(&plan, &mut run, &store, &mut host, None, None).expect("run stops");
+    assert_eq!(run.status, Status::NeedsReview);
+    assert_eq!(run.reason.as_deref(), Some("ambiguous_target:w1"));
+    assert_eq!(run.steps[0].status, StepStatus::Pending);
+    let record = run.steps[0]
+        .ambiguous
+        .as_ref()
+        .expect("candidate pause record");
+    assert_eq!(record.candidate_refs(), vec!["@e1", "@e2"]);
+    assert!(record.picked.is_none());
+    {
+        let events = host.events.borrow();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].card.kind, EscalationKind::TargetAmbiguous);
+        assert_eq!(events[0].card.error_code, Some(ErrorCode::Ambiguous));
+        assert!(
+            events[0].card.read_only,
+            "a get is a read: no side effects to replay"
+        );
+    }
+    // 候选纠正续跑:派发参数以 ref + snapshot 重写,不再走选择器。
+    host.fail = never;
+    execute(&plan, &mut run, &store, &mut host, None, Some("@e2")).expect("pick resumes");
+    assert_eq!(run.status, Status::Completed);
+    assert_eq!(
+        run.steps[0]
+            .ambiguous
+            .as_ref()
+            .and_then(|a| a.picked.as_deref()),
+        Some("@e2")
+    );
+    assert!(
+        host.calls.iter().any(
+            |call| call.starts_with("get @e2 ") && call.contains("--snapshot snap-ambiguous-1")
+        ),
+        "the dispatch is rewritten to the picked ref: {:?}",
+        host.calls
+    );
+    assert_eq!(
+        host.events.borrow().len(),
+        1,
+        "answering the candidates is not a new upgrade point"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_refused_handoff_before_the_action_leaves_the_step_pending() {
+    let plan = plan_with("{command: write, args: [--app, myapp]}");
+    let (root, store, mut run) = setup(&plan);
+    let mut host = host(handoff_refused_before_the_action, write_only);
+    execute(&plan, &mut run, &store, &mut host, None, None).expect("run pauses");
+    assert_eq!(run.status, Status::Paused);
+    assert_eq!(run.reason.as_deref(), Some("user_deferred"));
+    assert_eq!(
+        run.steps[0].status,
+        StepStatus::Pending,
+        "nothing started, so nothing is uncertain"
+    );
+    let events = host.events.borrow();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].card.kind, EscalationKind::ConsentDenied);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_handoff_lost_after_the_action_started_leaves_the_step_uncertain() {
+    let plan = plan_with("{command: write, args: [--app, myapp]}");
+    let (root, store, mut run) = setup(&plan);
+    let mut host = host(handoff_lost_after_the_action_started, write_only);
+    execute(&plan, &mut run, &store, &mut host, None, None).expect("run pauses");
+    assert_eq!(run.status, Status::Paused);
+    assert_eq!(run.steps[0].status, StepStatus::Uncertain);
+    let events = host.events.borrow();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].card.kind, EscalationKind::ConsentDenied);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -113,12 +338,7 @@ fn a_failed_read_is_recorded_as_an_observation_transient() {
 fn a_completed_run_records_no_escalation() {
     let plan = plan_with("{command: snapshot}");
     let (root, store, mut run) = setup(&plan);
-    let mut host = EscalationHost {
-        calls: Vec::new(),
-        events: RefCell::new(Vec::new()),
-        fail_with: None,
-        read_only: read_only_command,
-    };
+    let mut host = host(never, snapshot_only);
     execute(&plan, &mut run, &store, &mut host, None, None).expect("run ends");
     assert_eq!(run.status, Status::Completed);
     assert!(
@@ -132,12 +352,7 @@ fn a_completed_run_records_no_escalation() {
 fn the_ledger_round_trips_and_reports_the_cap_instead_of_truncating() {
     let plan = plan_with("{command: snapshot}");
     let (root, store, mut run) = setup(&plan);
-    let mut host = EscalationHost {
-        calls: Vec::new(),
-        events: RefCell::new(Vec::new()),
-        fail_with: None,
-        read_only: read_only_command,
-    };
+    let mut host = host(never, snapshot_only);
     execute(&plan, &mut run, &store, &mut host, None, None).expect("run ends");
 
     let event = EscalationEvent::from_card(
@@ -182,12 +397,7 @@ fn the_ledger_round_trips_and_reports_the_cap_instead_of_truncating() {
 fn a_corrupt_ledger_line_does_not_hide_the_rest_of_the_corpus() {
     let plan = plan_with("{command: snapshot}");
     let (root, store, mut run) = setup(&plan);
-    let mut host = EscalationHost {
-        calls: Vec::new(),
-        events: RefCell::new(Vec::new()),
-        fail_with: None,
-        read_only: read_only_command,
-    };
+    let mut host = host(never, snapshot_only);
     execute(&plan, &mut run, &store, &mut host, None, None).expect("run ends");
     let path = store.dir.join("escalations.jsonl");
     let event = EscalationEvent::from_card(
