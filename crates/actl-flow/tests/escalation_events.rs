@@ -12,18 +12,35 @@ use serde_json::json;
 use std::cell::RefCell;
 
 /// 升级事件测试宿主:按调用可编程的失败 + 调用/事件记录。
+/// `fail_remaining`:`u32::MAX` = 恒按 `fail` 注入(既有语义);有限值 N =
+/// 前 N 次注入后放行(auto_resume 自愈用)。`stop_after_calls` > 0 时在
+/// 同次数的 execute 之后置 stopped(settle 后 boundary 让行测试)。
 struct EscalationHost {
     calls: Vec<String>,
     events: RefCell<Vec<EscalationEvent>>,
     fail: fn(&Invocation) -> Option<CtlError>,
     read_only: fn(&Invocation) -> bool,
+    fail_remaining: std::cell::Cell<u32>,
+    stop_after_calls: std::cell::Cell<u32>,
+    /// settle 睡眠时把 stopped 置真(auto_resume 让行测试)。
+    stop_during_settle: bool,
 }
+
+const ALWAYS_FAIL: u32 = u32::MAX;
 
 impl Host for EscalationHost {
     fn execute(&mut self, call: &Invocation) -> Result<(), CtlError> {
         self.calls
             .push(format!("{} {}", call.command, call.args.join(" ")));
-        match (self.fail)(call) {
+        let injected = if self.fail_remaining.get() > 0 {
+            if self.fail_remaining.get() != ALWAYS_FAIL {
+                self.fail_remaining.set(self.fail_remaining.get() - 1);
+            }
+            (self.fail)(call)
+        } else {
+            None
+        };
+        match injected {
             Some(error) => Err(error),
             None => Ok(()),
         }
@@ -39,9 +56,17 @@ impl Host for EscalationHost {
         (self.read_only)(call)
     }
     fn stopped(&self) -> bool {
-        false
+        self.stop_after_calls.get() > 0 && self.calls.len() as u32 >= self.stop_after_calls.get()
     }
     fn publish(&mut self, _: &Run) {}
+    /// auto_resume 的 5s 结算等待在测试里为零耗时;不覆盖会让自愈用例
+    /// 每次落点实睡 5 秒。`stop_during_settle` 时睡眠即置停——精确命中
+    /// settle 后的 boundary 让行点。
+    fn sleep_ms(&mut self, _ms: u64) {
+        if self.stop_during_settle {
+            self.stop_after_calls.set(self.calls.len().max(1) as u32);
+        }
+    }
     fn record_escalation(&mut self, event: &EscalationEvent) {
         self.events.borrow_mut().push(event.clone());
     }
@@ -115,7 +140,32 @@ fn host(
         events: RefCell::new(Vec::new()),
         fail,
         read_only,
+        fail_remaining: std::cell::Cell::new(ALWAYS_FAIL),
+        stop_after_calls: std::cell::Cell::new(0),
+        stop_during_settle: false,
     }
+}
+
+/// auto_resume 自愈用:前 `times` 次派发按 `fail` 注入失败,之后放行。
+fn host_flaky(
+    fail: fn(&Invocation) -> Option<CtlError>,
+    read_only: fn(&Invocation) -> bool,
+    times: u32,
+) -> EscalationHost {
+    let mut h = host(fail, read_only);
+    h.fail_remaining = std::cell::Cell::new(times);
+    h
+}
+
+/// 让行用:auto_resume 的 settle 睡眠期间置停——精确命中 settle 后的
+/// boundary(落点前的 boundary 不拦,保证事件已留痕、预算已预留)。
+fn host_stops_during_settle(
+    fail: fn(&Invocation) -> Option<CtlError>,
+    read_only: fn(&Invocation) -> bool,
+) -> EscalationHost {
+    let mut h = host(fail, read_only);
+    h.stop_during_settle = true;
+    h
 }
 
 fn plan_from(yaml: &str) -> Plan {
@@ -125,6 +175,12 @@ fn plan_from(yaml: &str) -> Plan {
 fn plan_with(run_call: &str) -> Plan {
     plan_from(&format!(
         "version: 1\nname: EscalationProbe\nsteps:\n - id: w1\n   title: W\n   run: {run_call}\n"
+    ))
+}
+
+fn plan_with_auto_resume(run_call: &str) -> Plan {
+    plan_from(&format!(
+        "version: 1\nname: EscalationProbe\nauto_resume: action_failed\nsteps:\n - id: w1\n   title: W\n   run: {run_call}\n"
     ))
 }
 
@@ -427,4 +483,102 @@ fn a_corrupt_ledger_line_does_not_hide_the_rest_of_the_corpus() {
     assert_eq!(events.len(), 1, "a broken line is skipped, not fatal");
     assert_eq!(events[0].ts_ms, 42);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn auto_resume_self_heals_a_transient_read_and_records_every_landing() {
+    // 声明 + 只读瞬态:两次落点两次留痕,第三次自愈走完。落点事件无续跑
+    // control_request(引擎内续跑不产),校准侧按「无续跑而 run 自走完」
+    // 标 machine_recovered——升级校准正面类的生产者。
+    let plan = plan_with_auto_resume("{command: wait, args: [--window, W, --timeout, '100']}");
+    let (_root, store, mut run) = setup(&plan);
+    let mut h = host_flaky(fail_timeout, reads, 2);
+    execute(&plan, &mut run, &store, &mut h, None, None).unwrap();
+    assert_eq!(run.status, Status::Completed);
+    assert_eq!(run.auto_resumes, 2);
+    assert_eq!(h.calls.len(), 3, "两次失败 + 一次自愈成功");
+    let events = h.events.borrow();
+    assert_eq!(events.len(), 2, "每个落点各留痕一条");
+    assert!(
+        events
+            .iter()
+            .all(|e| e.card.kind == EscalationKind::ObservationTransient)
+    );
+    assert_ne!(
+        events[0].card.card_id, events[1].card.card_id,
+        "attempt 区分卡 id"
+    );
+}
+
+#[test]
+fn auto_resume_budget_exhaustion_lands_paused() {
+    // 预算 2 次用尽后第三次落点如实暂停:事件 3 条、卡 id 各异、预算封顶。
+    let plan = plan_with_auto_resume("{command: wait, args: [--window, W, --timeout, '100']}");
+    let (_root, store, mut run) = setup(&plan);
+    let mut h = host(fail_timeout, reads);
+    execute(&plan, &mut run, &store, &mut h, None, None).unwrap();
+    assert_eq!(run.status, Status::Paused);
+    // 同码三连按既有语义升级为路线缺陷信号(落点 reason 带后缀)。
+    assert_eq!(
+        run.reason.as_deref(),
+        Some("action_failed;route_defect_suspected")
+    );
+    assert_eq!(run.auto_resumes, 2, "预算封顶,不再增长");
+    assert_eq!(run.steps[0].attempts, 3);
+    let events = h.events.borrow();
+    assert_eq!(events.len(), 3);
+    assert_ne!(events[0].card.card_id, events[1].card.card_id);
+    assert_ne!(events[1].card.card_id, events[2].card.card_id);
+    assert!(events[2].card.route_defect, "第三落点带路线缺陷标记");
+}
+
+#[test]
+fn auto_resume_never_replays_an_uncertain_write() {
+    // 写步失败即使声明 auto_resume 也不自动续:uncertain 语义须人核验。
+    let plan = plan_with_auto_resume("{command: write, args: [x]}");
+    let (_root, store, mut run) = setup(&plan);
+    let mut h = host(fail_timeout, write_only);
+    execute(&plan, &mut run, &store, &mut h, None, None).unwrap();
+    assert_eq!(run.status, Status::Paused);
+    assert_eq!(run.auto_resumes, 0);
+    assert_eq!(run.steps[0].status, StepStatus::Uncertain);
+    assert_eq!(h.events.borrow().len(), 1);
+    assert_eq!(h.calls.len(), 1, "写步零自动重派");
+}
+
+#[test]
+fn auto_resume_skips_non_transient_codes() {
+    // 非观察通道瞬态码(ASSERTION_FAILED)不自动续:那不是「等就好」的失败。
+    let plan = plan_with_auto_resume("{command: status}");
+    let (_root, store, mut run) = setup(&plan);
+    let mut h = host(fail_assertion, reads);
+    execute(&plan, &mut run, &store, &mut h, None, None).unwrap();
+    assert_eq!(run.status, Status::Paused);
+    assert_eq!(run.auto_resumes, 0);
+    assert_eq!(h.calls.len(), 1);
+}
+
+#[test]
+fn auto_resume_yields_to_stop_during_settle() {
+    // settle 后的 boundary 命中停止:不再重派发,已留痕事件如实保留;
+    // 中断态由既有 interrupted 恢复语义接管。
+    let plan = plan_with_auto_resume("{command: wait, args: [--window, W, --timeout, '100']}");
+    let (_root, store, mut run) = setup(&plan);
+    let mut h = host_stops_during_settle(fail_timeout, reads);
+    execute(&plan, &mut run, &store, &mut h, None, None).unwrap();
+    assert_eq!(h.calls.len(), 1);
+    assert_eq!(h.events.borrow().len(), 1);
+    assert_eq!(run.auto_resumes, 1, "预算已预留(崩溃不退款)");
+    assert_eq!(run.status, Status::Stopped, "boundary 置停止态");
+}
+
+#[test]
+fn old_run_state_without_auto_resumes_field_still_loads() {
+    // 旧状态文件兼容:字段缺省 0(先例 plan_version)。
+    let plan = plan_with("{command: status}");
+    let run = Run::new("r", &plan);
+    let mut value = serde_json::to_value(&run).unwrap();
+    value.as_object_mut().unwrap().remove("auto_resumes");
+    let parsed: Run = serde_json::from_value(value).unwrap();
+    assert_eq!(parsed.auto_resumes, 0);
 }

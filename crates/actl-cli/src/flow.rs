@@ -1236,6 +1236,7 @@ mod failure_evidence_tests {
             updated_ms: 0,
             reason: Some("result_unconfirmed".into()),
             plan_version: 1,
+            auto_resumes: 0,
             steps: vec![
                 record("s1", engine::StepStatus::Completed),
                 record("s6", engine::StepStatus::Uncertain),
@@ -1259,6 +1260,7 @@ mod failure_evidence_tests {
             updated_ms: 0,
             reason: None,
             plan_version: 1,
+            auto_resumes: 0,
             steps: vec![record("s1", engine::StepStatus::Completed)],
         };
         assert!(retry_hint(&run).is_none());

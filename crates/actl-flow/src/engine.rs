@@ -2,6 +2,13 @@ use crate::{Failure, Invocation, Plan, PopupHandler, Retry, Step, store::Store};
 use actl_core::{CtlError, ErrorCode};
 use serde::{Deserialize, Serialize};
 
+/// 引擎侧 auto_resume 预算(每 run;与显示端 probe.rs 的预算独立分层)。
+/// 预授权放宽仅存在于显示端路径,引擎保持保守值。
+pub const AUTO_RESUME_BUDGET: u32 = 2;
+/// 自动续跑的结算等待:与显示端修复探测 5s 节奏同源——障碍修复(如目标
+/// 窗口被打开)需要时间,200ms 的步内重试间隔不够。
+pub const AUTO_RESUME_SETTLE_MS: u64 = 5000;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -81,6 +88,11 @@ pub struct Run {
     /// 当前计划版本(1 起;flow-revise 每次修订 +1)。旧状态文件缺省 = 1。
     #[serde(default = "default_plan_version")]
     pub plan_version: u32,
+    /// 引擎侧 auto_resume 已消费预算(仅 `auto_resume: action_failed` 计划的
+    /// 只读瞬态自愈;持久计数,显式 resume 不刷新——docs/64 预算纪律)。
+    /// 旧状态文件缺省 = 0。
+    #[serde(default)]
+    pub auto_resumes: u32,
 }
 fn default_plan_version() -> u32 {
     1
@@ -94,6 +106,7 @@ impl Run {
             updated_ms: actl_core::state::unix_ms(),
             reason: None,
             plan_version: 1,
+            auto_resumes: 0,
             steps: plan
                 .steps
                 .iter()
@@ -930,7 +943,8 @@ pub(crate) fn execute_inner(
         if boundary(run, store, host)? {
             return Ok(());
         }
-        let attempts = if step.retry == Retry::ReadOnly { 3 } else { 1 };
+        let mut attempts = if step.retry == Retry::ReadOnly { 3 } else { 1 };
+        let mut attempt = 0;
         if !matches!(
             run.steps[i].status,
             StepStatus::Running | StepStatus::Verifying | StepStatus::Uncertain
@@ -963,7 +977,7 @@ pub(crate) fn execute_inner(
         if boundary(run, store, host)? {
             return Ok(());
         }
-        for attempt in 0..attempts {
+        while attempt < attempts {
             // Preconditions and retries may take time; check again before dispatch.
             if !crate::freshness::guard(plan, &plan.steps[i], run, store, host)? {
                 return Ok(());
@@ -982,6 +996,7 @@ pub(crate) fn execute_inner(
                 run.status = Status::Running;
                 run.reason = None;
                 run.save(store, host)?;
+                attempt += 1;
                 continue;
             }
             // 步前弹层门禁(运行时治理第一轮,docs/06):写步动手前先听前台
@@ -1169,6 +1184,7 @@ pub(crate) fn execute_inner(
                     if boundary(run, store, host)? {
                         return Ok(());
                     }
+                    attempt += 1;
                     continue;
                 }
                 if step.on_failure == crate::Failure::SkipSection {
@@ -1180,11 +1196,6 @@ pub(crate) fn execute_inner(
                     run.save(store, host)?;
                     continue 'steps;
                 }
-                run.status = if step.on_failure == Failure::Fail {
-                    Status::Failed
-                } else {
-                    Status::Paused
-                };
                 run.reason = Some(failure_reason("action_failed", run, i));
                 note_escalation(
                     host,
@@ -1195,6 +1206,38 @@ pub(crate) fn execute_inner(
                         .with_code(error.code)
                         .with_declared(step.on_failure == Failure::Pause),
                 );
+                // 引擎侧 auto_resume(升级校准正面类的生产者,docs/85 §7):
+                // 计划显式声明 + 只读步 + 观察通道瞬态 + pause 语义 + 预算内
+                // 时,升级点照常留痕后自动续跑一次——无 control_request,
+                // 校准按「无续跑而 run 自走完」标 machine_recovered。写步
+                // 永不自动续(uncertain 语义须人核验);预算持久计数,显式
+                // resume 不刷新;与显示端 auto_resume 独立分层(引擎续跑
+                // 期间 run 为 Running,显示端探测只碰 paused,不双重派发)。
+                if step.on_failure == Failure::Pause
+                    && plan.auto_resume == Some(crate::AutoResume::ActionFailed)
+                    && host.read_only(&step.run)
+                    && crate::bounded::transient_observation_code(error.code)
+                    && run.auto_resumes < AUTO_RESUME_BUDGET
+                {
+                    run.auto_resumes += 1; // 先预留:崩溃不退款(bounded.rs 同纪律)
+                    run.status = Status::Running;
+                    run.save(store, host)?;
+                    host.sleep_ms(AUTO_RESUME_SETTLE_MS);
+                    if boundary(run, store, host)? {
+                        return Ok(());
+                    }
+                    // attempt 跳到当前上限再扩一:下一次迭代即重派发,且其
+                    // 失败不落 200ms 中间重试路径——auto_resume 的每次失败
+                    // 都直接落点留痕(升级语义),中间快重试留给步内 retry。
+                    attempt = attempts;
+                    attempts += 1;
+                    continue;
+                }
+                run.status = if step.on_failure == Failure::Fail {
+                    Status::Failed
+                } else {
+                    Status::Paused
+                };
                 run.save(store, host)?;
                 return Ok(());
             }

@@ -1,1 +1,27 @@
-{"version":1,"id":"test","status":"ready","updated_ms":0,"reason":null,"plan_version":1,"steps":[{"id":"write","status":"pending","attempts":0,"checkpoint_passed":false,"verified":false,"error_code":null},{"id":"read","status":"pending","attempts":0,"checkpoint_passed":false,"verified":false,"error_code":null}]}
+{
+  "version": 1,
+  "id": "test",
+  "status": "ready",
+  "updated_ms": 0,
+  "steps": [
+    {
+      "id": "write",
+      "status": "pending",
+      "attempts": 0,
+      "checkpoint_passed": false,
+      "verified": false,
+      "error_code": null
+    },
+    {
+      "id": "read",
+      "status": "pending",
+      "attempts": 0,
+      "checkpoint_passed": false,
+      "verified": false,
+      "error_code": null
+    }
+  ],
+  "reason": null,
+  "plan_version": 1,
+  "auto_resumes": 0
+}

@@ -181,6 +181,7 @@ fn revision_keeps_unchanged_resets_changed_read_requires_accept_for_write() {
         updated_ms: 0,
         reason: None,
         plan_version: 1,
+        auto_resumes: 0,
         steps: vec![
             record("a", StepStatus::Completed, true),
             record("b", StepStatus::Completed, true),
@@ -218,6 +219,7 @@ fn revision_of_uncertain_changed_step_is_its_own_authorization() {
         updated_ms: 0,
         reason: Some("result_unconfirmed".into()),
         plan_version: 1,
+        auto_resumes: 0,
         steps: vec![record("s6", StepStatus::Uncertain, false)],
     };
     apply(&old, &new, &mut run, &[]).unwrap();

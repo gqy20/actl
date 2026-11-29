@@ -75,11 +75,15 @@ fn retryable(error: &CtlError, call: &Invocation) -> bool {
     {
         return false;
     }
-    // Internal 与 StaleRef/Timeout/NotFound 同属观察通道瞬态(docs/65):
-    // 冷启动窗口/垂死窗口上的 UIA COM 查询会抖出 INTERNAL,动作实际已生效。
-    // 有界重试(默认 3 次/15 秒)内不吞真错误——超限仍如实失败。
+    transient_observation_code(error.code)
+}
+
+/// 观察通道瞬态码(docs/65):冷启动窗口/垂死窗口上的 UIA COM 查询会抖出
+/// INTERNAL,动作实际已生效。有界重试与引擎侧 auto_resume 共用同一瞬态面
+/// ——超限仍如实失败,不在重试里吞真错误。
+pub fn transient_observation_code(code: ErrorCode) -> bool {
     matches!(
-        error.code,
+        code,
         ErrorCode::StaleRef | ErrorCode::Timeout | ErrorCode::NotFound | ErrorCode::Internal
     )
 }
