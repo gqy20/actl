@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料场景(docs/85 §6/§7):引擎侧 auto_resume 自愈——校准正面类
+# machine_recovered 的生产者。前置真计算器在场(before 过),run 等一个
+# 尚未打开的记事本(400ms 超时=TIMEOUT,观察通道瞬态);编排方在首次
+# 自动续跑的结算窗口内打开记事本,重派发自愈走完。
+# 预期(需真实桌面 + 隔离 LOCALAPPDATA):status=completed,
+# escalations.jsonl 落 2 条 observation_transient 卡(卡 id 按 attempt
+# 区分),run.auto_resumes=2,无任何 control_request 续跑记录——校准
+# 按两事件标 machine_recovered。预算耗尽路径(记事本始终不开)则
+# 第三落点 Paused,reason=action_failed;route_defect_suspected。
+# 只读。前置:一次性中文计算器已开、记事本未开(勿动用户窗口)。
+# 记事本锚:本实例窗口标题为英文「无标题 - Notepad」(apps/notepad.yml
+# title_localization quirk,2026-11-29 实机再证——launch 匹配到的中文
+# 「记事本」是激活占位窗,随即改名;编排侧锚一律用 Notepad 后缀)。
+# run 用 get(应用锚 NOT_FOUND=观察通道瞬态码,auto_resume 触发面);
+# 勿用 wait——其超时落 ASSERTION_FAILED(断言族),非瞬态,不会自愈
+# (2026-11-29 实测判读)。
+version: 1
+name: escalation-scenario-autorecover
+auto_resume: action_failed
+steps:
+  - id: read-second-window
+    title: 读取迟到的记事本窗口(只读瞬态)
+    before: {command: wait, args: [--window, 计算器, --timeout, '800']}
+    run: {command: get, args: ['role:Document', --app, Notepad, --property, name]}

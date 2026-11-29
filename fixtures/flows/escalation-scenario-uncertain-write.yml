@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料场景(docs/85 §6):真实写步的 uncertain_write——对未开的
+# 记事本 type(应用锚 NOT_FOUND,零注入零生效,结果按 uncertain 保守
+# 处理);verify 断言编辑区含目标文本,重查时:
+#   - 记事本仍关 → NOT_FOUND(replay 未确认,保持 needs_review)
+#   - 已开但为空 → ASSERTION_FAILED(replay 确认,--retry-step 可重放)
+#   - 重放落字后 → 通过,completed。
+# 预期:status=paused,reason=action_failed,w 步 Uncertain,卡 kind=
+# uncertain_write(side_effect_possible,duplicate_risk 披露)。
+# 恢复:打开一次性记事本后 flow-resume --id <id> --retry-step w
+# (面板「继续」不带 --retry-step,只会停在 needs_review/result_unconfirmed
+# ——这是写侧安全语义,不是缺陷)。CLI 续跑归 resolved_by_caller。
+# 2026-11-29 真机边界:重放须在**真实状态根**(同意层/显示端授权在
+# 真实 LOCALAPPDATA,隔离根的流程结构性够不到授权通道)——隔离根实跑
+# 两次 NOT_ACTIONABLE 拒绝为护栏正确工作,拒绝链本身入语料。
+# 选择器 role:Document 沿 v9-takeover 先例;应用锚 Notepad——本实例
+# 记事本窗口标题为英文「无标题 - Notepad」(apps/notepad.yml
+# title_localization quirk,2026-11-29 实机再证,勿用中文「记事本」)。
+version: 1
+name: escalation-scenario-uncertain-write
+steps:
+  - id: w
+    title: 向未开窗口写标记(不确定结果)
+    run:
+      command: type
+      args: ["role:Document", "ACTL-CW", "--app", "Notepad", "--paste"]
+    verify:
+      command: verify
+      args: ["--value", "role:Document", "ACTL-CW", "--property", "text", "--contains", "--app", "Notepad"]
