@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料场景(docs/85 §6,真机应用锚):真实打开的计算器上后置条件
+# 不成立 → kind=verification_failed。run(status)成功;verify 对真实计算器
+# 找不存在元素 → NOT_FOUND(种子 escalation-verify-failed 是等不存在窗口
+# 的 TIMEOUT,本场景补「真实应用锚 + 元素级 NOT_FOUND」错误面)。
+# 只读。前置:已打开一个一次性中文计算器(勿用含用户算式的计算器)。
+# 预期 status=needs_review,reason=verification_failed,check 步 Uncertain。
+# 恢复:后置条件恒不成立,bare resume 会原样再失败——本场景设计为保持
+# 未续跑,供放置类标签(still_open / --stale-minutes 到点后 abandoned)。
+# 若需收敛:flow-revise 移除 verify 后 --resume。
+version: 1
+name: escalation-scenario-verify
+steps:
+  - id: check
+    title: 真实计算器上的恒假后置
+    run: {command: status}
+    verify:
+      command: verify
+      args: [--exists, 'name:ACTL-SCENARIO-NO-SUCH-ELEMENT', --app, 计算器]

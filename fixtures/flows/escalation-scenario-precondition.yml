@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料场景(docs/85 §6,真机应用锚):前置等真实窗口失败 →
+# kind=precondition_failed(错误码 TIMEOUT;种子 escalation-precondition
+# 等永不存在的窗口,本场景等真实应用「计算器」,恢复路径可被真实动作兑现)。
+# 只读。前置:首次运行时计算器未打开(真实窗名匹配 wait --window)。
+# 预期 status=paused,reason=precondition_failed,步保持 pending(零派发)。
+# 恢复:先打开一次性计算器,再 flow-resume —— before 重查通过,run 派发,
+# 预期 completed(「人修复环境后续跑通过」的有机模式;CLI 续跑在语料中
+# 记 resolved_by_caller,不进判定矩阵)。
+version: 1
+name: escalation-scenario-precondition
+steps:
+  - id: wait-calc
+    title: 前置等待真实计算器窗口
+    before: {command: wait, args: [--window, 计算器, --timeout, '800']}
+    run: {command: status}

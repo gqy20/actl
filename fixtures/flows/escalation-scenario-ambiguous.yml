@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料场景(docs/85 §6,真机应用锚):多窗口 --app 窗锚歧义面。
+# 种子 escalation-seed-ambiguous 考单窗口内选择器级多命中(引擎捕获
+# 候选 → ambiguous_target + 可回放 @eN);本场景开多个一次性计算器
+# 实例,考窗锚歧义——2026-11-29 实测定谳:引擎不捕获窗级候选,
+# 步失败落 reason=action_failed+错误码 AMBIGUOUS,按 reason 前缀优先
+# 归类 kind=observation_transient(错误码 AMBIGUOUS→target_ambiguous
+# 只是 reason 未知时的兜底,escalation.rs classify_code),无 @eN 候选,
+# 结构性走不了 --pick。
+# 只读。前置:已打开多个一次性中文计算器(勿用含用户算式的计算器;
+# 实测每个实例自带多个同名顶层窗,标题计数≠实例数,清理须按 hwnd)。
+# 预期 status=paused,reason=action_failed,步 Uncertain?否——只读步
+# Failed;恢复:关闭多余实例后 bare resume(环境修复型续跑)或保持
+# 未续跑(still_open / stale 到点 abandoned)。
+version: 1
+name: escalation-scenario-ambiguous
+steps:
+  - id: pick-button
+    title: 多实例窗锚歧义
+    run:
+      command: get
+      args: ['role:Button', --app, 计算器, --property, name]
