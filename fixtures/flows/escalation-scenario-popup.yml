@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/flow-v1.schema.json
+# 升级语料场景(docs/85 §6):步前弹层门禁上抛 → kind=unknown_popup。
+# 前置:一次性记事本已打开且**带着启动确认框**(launch 带不存在的文件
+# 路径,apps/notepad.yml quirk:应用内弹「找不到文件是否创建」确认框;
+# 该对话框是未知可操作表面,notepad pack 无 popup_ignores 认领)。
+# 写步动手前门禁听前台引导层 → 步零派发(无副作用,保持 Pending)。
+# 预期 status=needs_review,reason=popup_pending:write-doc,步保持
+# Pending(零派发,无副作用)。写步必须带 verify(协议:side effects
+# require verify)——门禁放行且派发成功后由 verify 收口。
+# 恢复:先处置弹层,再 bare resume——门禁复查放行,写步派发,预期
+# completed(「人处置弹层后续跑」的有机模式;CLI 续跑归 caller)。
+# 2026-11-29 实测:①选择器 name:文件 双命中(MenuItem id:File +
+# Button id:ContentButton),用 id:File;②弹层构造无需外部对话框——
+# 文件菜单 flyout 本身就是未知可操作前层,门禁确定性上抛;③续跑完成
+# 须真实状态根(同意层门控一切写命令含 UIA click,隔离根 NOT_ACTIONABLE
+# =护栏正确工作)。
+version: 1
+name: escalation-scenario-popup
+steps:
+  - id: write-doc
+    title: 弹层在前的写步
+    run:
+      command: click
+      args: ["id:File", "--app", "Notepad"]
+    verify:
+      command: verify
+      args: [--exists, "id:File", --app, "Notepad"]
