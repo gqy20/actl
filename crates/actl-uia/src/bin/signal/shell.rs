@@ -264,7 +264,13 @@ unsafe fn tick(hwnd: HWND) {
                     && generation.is_some()
                     && !paths.stop_requested()
                     && super::probe::consume_auto_resume(&paths, &id, true, verdict)
-                    && super::flow_ui::request(&id, true, generation.as_deref().unwrap()).is_ok()
+                    && super::flow_ui::request_with_auto(
+                        &id,
+                        true,
+                        generation.as_deref().unwrap(),
+                        true,
+                    )
+                    .is_ok()
                 {
                     super::probe::record(&paths, &id, "auto_resume", &serde_json::json!({}));
                 } else {

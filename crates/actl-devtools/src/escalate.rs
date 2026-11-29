@@ -77,6 +77,10 @@ struct ResumeRecord {
     ts_ms: u64,
     source: String,
     accepted: bool,
+    /// 自动续跑标注(control_request data.auto,docs/85 §7):显示端修复
+    /// 探测驱动的派发是真·机器处置,校准归 machine_recovered,不冒充
+    /// 真人接管。旧记录缺字段 = false(人与 agent 不可区分的 caller 面)。
+    auto: bool,
 }
 
 /// 语料条目:一次升级事件 + 确定性标签 + 接管延迟。
@@ -222,8 +226,9 @@ fn read_state(path: &Path) -> (Option<String>, Option<u64>) {
     )
 }
 
-/// 确定性标注(纯函数):先看升级点之后有没有**被接受的**续跑——有则按来源
-/// 分人/调用方;没有才看 run 的结局。仅请求过或失败的续跑不算接管。
+/// 确定性标注(纯函数):先看升级点之后有没有**被接受的**续跑——自动续跑
+/// (probe 驱动,auto=true)是机器处置,归 machine_recovered;其余按来源
+/// 分人/调用方;没有续跑才看 run 的结局。仅请求过或失败的续跑不算接管。
 fn label_of(
     event_ts: u64,
     resumes: &[ResumeRecord],
@@ -236,6 +241,9 @@ fn label_of(
         .filter(|record| record.accepted && record.ts_ms >= event_ts)
         .min_by_key(|record| record.ts_ms)
     {
+        if resume.auto {
+            return (Label::MachineRecovered, None);
+        }
         let label = if resume.source == HUMAN_SOURCE {
             Label::ResolvedByHuman
         } else {
@@ -317,6 +325,7 @@ fn control_record(line: &str) -> Option<ResumeRecord> {
             .unwrap_or("unknown")
             .to_owned(),
         accepted: value["data"]["stage"].as_str() == Some("accepted"),
+        auto: value["data"]["auto"] == serde_json::Value::Bool(true),
     })
 }
 
@@ -605,6 +614,7 @@ mod tests {
             ts_ms,
             source: source.into(),
             accepted,
+            auto: false,
         }
     }
 

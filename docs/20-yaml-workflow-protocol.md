@@ -215,6 +215,9 @@ source 为 signal_control（显示端通过环境标记启动）、cli（无标�
 事件不记录参数、检查值、输出业务内容或未知来源标记原文。来源标记不改变交接与急停规则。
 
 暂停控制使用独立 control_request 日志，记录 requested/accepted/failed，不发布桌面反馈状态。
+显示端修复探测驱动的自动续跑派发在控制记录 data 里带 `auto=true`（2026-11-29 校准解歧，
+docs/85 §7）——它是机器处置不是真人接管；面板「继续」与 pardon 不带该键，归真人。
+缺键的旧记录按非自动读；auto 也是自报面，与 source 同一诚实假设，不改变交接与急停规则。
 显示端另外记录 requested/dispatching/child_returned/failed，通过 ACTL_FLOW_REQUEST_ID 关联子进程。
 child_returned 只表示控制子进程返回；accepted 只表示暂停请求保存成功。
 执行器在安全边界保存暂停状态后记录 flow_pause_observed，并关联暂停标记中的 request_id；

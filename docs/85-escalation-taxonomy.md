@@ -108,7 +108,9 @@
 ## 6. 升级事件流水（语料地基）
 
 `%LOCALAPPDATA%\actl\flows/<id>/escalations.jsonl`：append-only，每行一条判定卡
-（附 `ts_ms`）。引擎在每个交回人的升级点落一条：
+（附 `ts_ms`）。引擎在每个交回人的升级点落一条；计划声明 `auto_resume:
+action_failed` 时的**只读瞬态落点也照常留痕**——升级点被机器自愈处理了，
+但「这里曾需要决策」的事实进语料，正是 `machine_recovered` 正面类的来源：
 
 | 升级点 | kind |
 |---|---|
@@ -120,6 +122,7 @@
 | 写步失败（结果可能已生效） | `uncertain_write` |
 | 后置条件未兑现 | `verification_failed` |
 | 探索预算耗尽 / 语义僵局 | `budget_exhausted` / `semantic_stalemate` |
+| 只读瞬态失败（`auto_resume` 声明下自动续跑前） | `observation_transient` |
 
 纪律：上限 256 行，到达后**停止追加并如实报告**，不静默截断——
 语料缺口在覆盖面统计上可见。写失败是诊断旁路，不影响流程走向。
@@ -133,9 +136,9 @@
 
 | 标签 | 判定 |
 |---|---|
-| `resolved_by_human` | 升级点之后有**被接受的**续跑（控制记录 `stage=accepted`），且来源为显示端面板（`source=signal_control`——人点「继续」）；按接管延迟分桶 |
+| `resolved_by_human` | 升级点之后有**被接受的**续跑（控制记录 `stage=accepted`），且来源为显示端面板（`source=signal_control`——人点「继续」）且非自动派发（无 `auto` 标注）；按接管延迟分桶 |
 | `resolved_by_caller` | 有被接受的续跑但来源为 CLI——终端里的人与 agent 不可区分；**不进**判定矩阵（真值未知不硬猜），延迟不计入真人接管延迟 |
-| `machine_recovered` | 无续跑而 run 自己走完——这次升级本可以不惊动人 |
+| `machine_recovered` | 无续跑而 run 自己走完，或升级点之后有被接受的**自动续跑**（控制记录 `auto=true`：引擎侧只读瞬态自愈 / 显示端修复探测派发）——这次升级本可以不惊动人 |
 | `abandoned` | 无续跑且 run 失败/停止；或停在暂停/待核对超过陈旧阈值（`--stale-minutes`，默认 1440）——没人管的升级在此显形 |
 | `still_open` | 停在暂停/待核对且尚未超时——**不计入语料**，单列为覆盖率缺口 |
 
@@ -147,9 +150,13 @@
 run id，长流程里早期的人工接管记录会被窗口挤掉。状态文件读不出的 run 保持
 未知（`still_open`），不猜成任何标签。
 
-**已知局限**：误触赦免（pardon）触发的自动续跑由显示端派发，来源同为
-`signal_control`，会被记成 `resolved_by_human`；来源是调用方自报字段
-（`source_verified=false`），按诚实调用方假设。
+**自动续跑的两个生产者（2026-11-29 标注解歧）**：引擎侧（`auto_resume:
+action_failed` 声明下，只读瞬态失败落点留痕后 5s 结算自动续跑，预算 2/run，
+无控制记录→按 run 结局标 machine_recovered）与显示端（修复探测 Retriable
+判据派发，控制记录带 `auto=true`→校准归 machine_recovered，不冒充真人接管；
+延迟不计）。pardon（误触赦免）**有意保持** `resolved_by_human`：它是人点的
+按钮，是人的决定。来源仍是调用方自报字段（`source_verified=false`），按
+诚实调用方假设。
 
 ### 种子语料
 

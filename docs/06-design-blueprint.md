@@ -1510,9 +1510,11 @@ v1 边界（如实记录）：空事件会话的草稿 `steps: []` 会被 flow s
 
 **升级判定咨询**（`actl decide` 的升级判定卡形态，`--card <升级判定卡.json>`）：判别式决策模型在四个处置里选一个或弃权，**纯咨询——不执行、不授权、不改流程状态**。选项集、执行前置条件与重复副作用风险随卡同行（模型看到的是完整事实，不是裁剪过的处置名）；答录进审计行（`responder=escalation`），离线校准语料按 `card_id` join。提问构造在 `actl-core::systemone`（协议层单一实现）——语料标签与在线咨询问的是同一道题。判定纪律与决策卡同源：`none` 强制入选项、幻觉拒绝（`choice_not_offered`）、置信 0.5 与领先裕度 0.3 双门槛。
 
-**离线校准**（`cargo xtask escalate-calibrate [--root DIR] [--stale-minutes N]`）：扫描升级事件流水 + run 存档 + 续跑控制记录（直扫 `history/` 按 run id 归集，不走最新 N 条窗口），产出确定性标签——标签只陈述落盘事实：`resolved_by_human`（升级点之后有**被接受的**续跑且来源为显示端面板 `signal_control`）/ `resolved_by_caller`（被接受的续跑来自 CLI——人与 agent 不可区分，**不进**判定矩阵）/ `machine_recovered`（无续跑而 run 自己走完）/ `abandoned`（无续跑且失败/停止，或停在暂停/待核对超过陈旧阈值）/ `still_open`（尚未超时，不计语料）。报告含按 kind 的分布（含 `route_defect` 计数）、真人接管延迟分桶、覆盖面与 `basis`（本次的人来源与阈值）；可导出语料（`--corpus`）与 System One 请求体（`--requests`）供打标，provider 报错的审计行不计为应答。工具零网络——ground truth 全部由落盘事实推导，模型打标走 decide 通道。指标为判定模型与默认策略（一律惊动人）在「本可以不惊动人」这一类上的混淆矩阵与 P/R/F1。种子语料见 `fixtures/flows/escalation-*.yml`（[85 §7](85-escalation-taxonomy.md)）。
+**离线校准**（`cargo xtask escalate-calibrate [--root DIR] [--stale-minutes N]`）：扫描升级事件流水 + run 存档 + 续跑控制记录（直扫 `history/` 按 run id 归集，不走最新 N 条窗口），产出确定性标签——标签只陈述落盘事实：`resolved_by_human`（升级点之后有**被接受的**续跑且来源为显示端面板 `signal_control` 且非自动派发）/ `resolved_by_caller`（被接受的续跑来自 CLI——人与 agent 不可区分，**不进**判定矩阵）/ `machine_recovered`（无续跑而 run 自己走完，或续跑控制记录带 `auto=true` 的自动续跑——见下）/ `abandoned`（无续跑且失败/停止，或停在暂停/待核对超过陈旧阈值）/ `still_open`（尚未超时，不计语料）。报告含按 kind 的分布（含 `route_defect` 计数）、真人接管延迟分桶、覆盖面与 `basis`（本次的人来源与阈值）；可导出语料（`--corpus`）与 System One 请求体（`--requests`）供打标，provider 报错的审计行不计为应答。工具零网络——ground truth 全部由落盘事实推导，模型打标走 decide 通道。指标为判定模型与默认策略（一律惊动人）在「本可以不惊动人」这一类上的混淆矩阵与 P/R/F1。种子语料见 `fixtures/flows/escalation-*.yml`（[85 §7](85-escalation-taxonomy.md)）。
 
-**默认行为零变更**：本节落地的是「可审计的分类 + 语料」与「离线咨询与校准」，判定层在线提议处置不在本轮范围。
+**auto_resume 消费（2026-11-29）**：计划显式声明 `auto_resume: action_failed`（schema 预留字段转正，默认关）后的两个机器自愈通道，均为升级校准 `machine_recovered` 正面类的生产者。**引擎侧**：action_failed 落点若为只读步 + 观察通道瞬态码（与 bounded 有界重试同面：`STALE_REF/TIMEOUT/NOT_FOUND/INTERNAL`）+ `on_failure: pause`，升级事件照常留痕后 5s 结算再自动重派发一次；预算 2/run（`Run.auto_resumes` 持久计数，先预留后重派——崩溃不退款；显式 resume 不刷新）。写步永不自动续（uncertain 语义须人核验），非瞬态码（断言失败等「等不好」的失败）不续，`on_failure: fail`/skip_section 语义不覆盖。**显示端**：修复探测 Retriable 判据（before 过 + verify 未过，防双重生效）派发 flow-resume，预算 2/预授权 5；派发的控制记录带 `auto=true`，校准归 `machine_recovered` 不冒充真人接管（pardon 有意保持 human——人的决定）。两层独立预算、结构性不双重派发（引擎续跑期间 run 为 Running，探测只碰 `paused`）；与 explore 互斥（schema 校验）。契约细节与分层语义见 [32](32-desktop-handoff.md) 与 [85 §6/§7](85-escalation-taxonomy.md)。
+
+**默认行为零变更**：不声明 `auto_resume` 的计划行为逐位不变（本节唯一的行为增量由显式声明携带）。
 
 ## 8. 里程碑
 

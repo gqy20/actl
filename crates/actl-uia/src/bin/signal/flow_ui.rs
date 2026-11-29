@@ -79,6 +79,17 @@ pub fn clear_message() {
     }
 }
 pub fn request(id: &str, resume: bool, generation: &str) -> Result<(), String> {
+    request_with_auto(id, resume, generation, false)
+}
+/// `auto = true` 仅限显示端修复探测驱动的 auto_resume 派发(shell.rs):
+/// 控制记录带 auto 标注,校准按 machine_recovered 解歧(docs/85 §7);
+/// 面板「继续」与 pardon 是人的决定,保持 auto=false。
+pub fn request_with_auto(
+    id: &str,
+    resume: bool,
+    generation: &str,
+    auto: bool,
+) -> Result<(), String> {
     if !actl_core::history::valid_id(id) {
         return Err("PROTOCOL：无效的流程标识".into());
     }
@@ -91,6 +102,7 @@ pub fn request(id: &str, resume: bool, generation: &str) -> Result<(), String> {
         actl_core::control_log::Request::new(id, if resume { "resume" } else { "pause" });
     request.request_id = actl_core::snapshot::new_snapshot_id();
     request.source = "signal_control".into();
+    request.auto = auto;
     request.record("requested", None);
     let child_request = request.clone();
     let run = id.to_owned();

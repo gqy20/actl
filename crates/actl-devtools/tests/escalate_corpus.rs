@@ -69,14 +69,32 @@ fn write_run(root: &Path, run_id: &str, events: &[EscalationEvent], status: &str
 /// 写一份续跑控制记录日志(真实形态:首行 call_started 头 +
 /// control_request + call_finished;task 槽 = run id)。
 fn write_control(root: &Path, tag: &str, run_id: &str, source: &str, stage: &str, ts_ms: u64) {
+    write_control_data(root, tag, run_id, source, stage, ts_ms, json!({}));
+}
+
+/// 同上,control_request data 追加键(auto=true = 自动续跑标注)。
+fn write_control_data(
+    root: &Path,
+    tag: &str,
+    run_id: &str,
+    source: &str,
+    stage: &str,
+    ts_ms: u64,
+    extra: Value,
+) {
     let dir = root.join("history");
     std::fs::create_dir_all(&dir).unwrap();
     let call = format!("control-{tag}");
+    let mut data = json!({"run_id":run_id,"request_id":tag,"action":"resume","source":source,"source_verified":false,"stage":stage});
+    if let Some(map) = extra.as_object() {
+        for (k, v) in map {
+            data[k] = v.clone();
+        }
+    }
     let text = format!(
         "{}\n{}\n{}\n",
         json!({"version":1,"call_id":call,"task_id":run_id,"seq":1,"ts_ms":ts_ms,"event":"call_started","data":{"command":"flow-control"}}),
-        json!({"version":1,"call_id":call,"task_id":run_id,"seq":2,"ts_ms":ts_ms,"event":"control_request",
-            "data":{"run_id":run_id,"request_id":tag,"action":"resume","source":source,"source_verified":false,"stage":stage}}),
+        json!({"version":1,"call_id":call,"task_id":run_id,"seq":2,"ts_ms":ts_ms,"event":"control_request","data":data}),
         json!({"version":1,"call_id":call,"task_id":run_id,"seq":3,"ts_ms":ts_ms + 5,"event":"call_finished","data":{"phase":"done"}}),
     );
     std::fs::write(dir.join(format!("{call}.jsonl")), text).unwrap();
@@ -153,6 +171,37 @@ fn a_cli_resume_is_a_caller_resolution_not_a_human_takeover() {
         "a CLI resume has no human latency to bucket"
     );
     assert_eq!(report["coverage"]["resolved_by_caller"], 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_auto_resume_dispatch_is_machine_recovered_not_human() {
+    // 标注解歧(docs/85 §7):显示端修复探测驱动的派发带 auto 标注——
+    // 真·机器处置,归 machine_recovered,不冒充真人接管;延迟不计。
+    // 面板「继续」(无 auto)仍归 resolved_by_human, pardon 同理。
+    let root = temp_root("auto-dispatch");
+    let event = event(
+        EscalationKind::ObservationTransient,
+        "action_failed",
+        1,
+        1_000,
+    );
+    write_run(&root, "run-1", &[event], "completed", now_ms());
+    write_control_data(
+        &root,
+        "c1",
+        "run-1",
+        "signal_control",
+        "accepted",
+        20_000,
+        json!({"auto": true}),
+    );
+    let report = calibrate(&root, &[]);
+    let row = kind_row(&report, "observation_transient");
+    assert_eq!(row["machine_recovered"], 1);
+    assert_eq!(row["resolved_by_human"], 0);
+    assert_eq!(report["latency"]["observed"], 0, "机器无接管延迟");
+    assert_eq!(report["coverage"]["labeled"], 1, "machine_recovered 进矩阵");
     let _ = std::fs::remove_dir_all(root);
 }
 

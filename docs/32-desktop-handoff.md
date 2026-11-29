@@ -91,7 +91,9 @@ action_failed 暂停期间，显示端以 **5 秒节奏静默运行阻塞步骤�
 | verify 过（无论 before） | 「结果已存在 · 继续前请核对」 | 可能被手动完成；重发有双重生效风险 |
 | 都未过 | 无提示 | 不念叨"还没修好" |
 
-**auto_resume 策略**：流程 YAML 显式声明 `auto_resume: action_failed`（默认关，与预授权正交——授权通道与重试策略分离）时，Retriable 判定下显示端自动派发一次 flow-resume，预算 **2 次/运行**（伴侣内存计，重启重置——保守方向）；预算耗尽或未声明时降级为高亮提示。派发前核验停止代次健康且无急停；user_paused/checkpoint/needs_review 永不自动续跑；每次自动续跑记 `auto_resume` 流程事件。
+**auto_resume 策略**：流程 YAML 显式声明 `auto_resume: action_failed`（默认关，与预授权正交——授权通道与重试策略分离）时，Retriable 判定下显示端自动派发一次 flow-resume，预算 **2 次/运行**（伴侣内存计，重启重置——保守方向）；预算耗尽或未声明时降级为高亮提示。派发前核验停止代次健康且无急停；user_paused/checkpoint/needs_review 永不自动续跑；每次自动续跑记 `auto_resume` 流程事件。**自动派发的控制记录带 `auto=true` 标注**（2026-11-29 校准解歧，docs/85 §7）：它是机器处置不是真人接管，离线校准按 `machine_recovered` 标注；面板「继续」与 pardon 不带标注，照旧归真人。
+
+**引擎侧分层（2026-11-29，docs/85）**：同一声明下引擎另有一层只读瞬态自愈——action_failed 落点（只读步 + 观察通道瞬态码 `STALE_REF/TIMEOUT/NOT_FOUND/INTERNAL`，与 bounded 重试同面）照常留痕升级事件后，5s 结算等待再自动重派发一次，预算 2/run（`Run.auto_resumes` 持久计数，显式 resume 不刷新；崩溃不退款）。写步永不自动续（uncertain 语义须人核验）；`on_failure: fail` 与 skip_section 语义不覆盖。两层独立预算：引擎续跑期间 run 为 Running，显示端探测只碰 `paused+action_failed`，结构性不双重派发；引擎预算耗尽落 paused 后，显示端探测仍可按其预算接力。
 
 **真机验收（2026-10-01）**：全链通过——① 首跑（全局预授权关、信任集空）→ running 等卡 ✓；② 计算指纹写入信任集 → 二跑即刻 Standing 授予（审计 reason=flow_trusted，非 preauthorized/user_start）✓；③ 指纹通道优先于全局预授权（三跑全局也开着仍报 flow_trusted）✓；④ 修改模板（改 step title）→ 指纹变（e928… vs 1da2…）→ 关全局后重新出卡 ✓。模板变更自动失效不需人工干预。
 
