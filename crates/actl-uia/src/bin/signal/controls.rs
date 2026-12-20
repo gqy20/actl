@@ -621,7 +621,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             flow_ui::clear_message();
             set_text(hwnd, 101, "");
             if let Some(realtime) = SignalPaths::default().read_realtime()
-                && matches!(wp.0 & 0xffff, 10 | 11 | 12 | 13)
+                && matches!(wp.0 & 0xffff, 10..=13)
             {
                 let command = match wp.0 & 0xffff {
                     10 => "pause",
