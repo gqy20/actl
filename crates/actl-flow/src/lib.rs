@@ -8,6 +8,7 @@ pub mod for_each;
 pub mod freshness;
 pub mod inputs;
 pub mod packs;
+pub mod realtime_prompt;
 pub mod record;
 pub mod recovery;
 pub mod resources;

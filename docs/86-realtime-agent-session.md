@@ -1,0 +1,81 @@
+# 86 · Realtime Agent Session
+
+## 1. 定位
+
+Realtime Agent Session 是本机的长连接桌面协作运行时。它把用户输入、屏幕观察、actl 结构化结果和模型 function call 放进同一条有序会话流，服务于连续的“感知 → 操作 → 核验 → 重新规划”循环。
+
+`actl decide` 继续负责一次性候选消歧、危险升级和咨询卡判断。它不承担实时会话的主循环。
+
+实时链路不使用 MCP。Qwen 通过本地 function call schema 请求受控动作，本机 runtime 直接派发 actl 能力；`actl-mcp` 仍是独立的远程访问适配，不参与该链路。
+
+## 2. 模型输入
+
+会话按需向模型发送以下数据：
+
+- 用户语音流和文字输入，包括中途改向、停止和接管指令
+- 目标窗口或区域的自适应屏幕帧
+- `snapshot`/`find` 的 UIA 结构化观察与 `snapshot_id`
+- 前台窗口、焦点状态和 `front-report` 引导层
+- function call 的动作结果、错误码、证据和恢复提示
+- `verify` 的后置断言结果
+- 用户抢占、暂停、停止、断线和恢复等控制事件
+
+默认不发送 API key、全量日志、无关窗口内容、原始键盘记录、密码、验证码或未经脱敏的敏感文本。截图优先限定到目标窗口或区域；空闲帧率低于动作执行期帧率，动作后发送核验帧。
+
+## 3. 双向事件协议
+
+每个事件包含 `schema_version`、`session_id`、单调递增的 `seq`、`source`、`kind`、可选 `stop_generation` 和 `payload`。`source` 取 `user`、`model`、`actl` 或 `runtime`。
+
+事件类型最小集合如下：
+
+```text
+user_input
+screen_update
+observation
+tool_call
+action_started
+action_result
+verification_result
+needs_review
+user_interrupted
+session_paused
+session_stopped
+error
+```
+
+同一会话只接受严格递增的 `seq`。用户停止或接管提高停止代次，旧代次的写操作不得继续执行或自动重放。写操作同一时刻串行，观察结果和未知状态如实回传。
+
+## 4. function call 边界
+
+第一阶段只提供：
+
+```text
+snapshot
+find
+screenshot
+get
+front-report
+click
+type
+verify
+```
+
+模型不能调用 shell、任意文件系统操作、任意坐标注入或绕过 UIA/授权护栏的内部函数。每个写操作必须经过现有动作预告、前台与输入让行、停止代次检查和结果核验。
+
+## 5. YAML 提示词
+
+提示词使用版本化 YAML 管理，至少记录 `schema_version`、`name`、`model`、`system`、`rules`、`tools` 和 `safety`。运行时保存提示词内容摘要与模型版本，确保同一会话可追溯。提示词文件不保存密钥，密钥只从独立环境变量读取。
+
+## 6. 第一阶段验收
+
+第一阶段先不接真实写入业务和 MCP，使用 mock provider、计算器/记事本和本地 browser fixture 验证：
+
+1. 建立与关闭 session
+2. 只读屏幕问答
+3. 记事本输入并 `verify`
+4. 输入过程中用户停止并改写目标
+5. 外部 actl 事件推动模型继续
+6. 动态改向
+7. 危险操作进入 `needs_review`
+8. provider/actl 断线、非法 function call 和窗口关闭后的暂停
+

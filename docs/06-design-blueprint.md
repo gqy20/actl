@@ -1368,6 +1368,16 @@ JSON envelope 版本保持 1；CLI 使用结构化错误与 evidence 返回运�
 
 **测试**：库单测（envelope 直通/clap 错合成/参数透传/映射语义）+ HTTP 契约 7 项（真实服务进程 + 裸 TCP 线格式：401×2/403 跨源/工具调用真实派发/排除动词明确错误/unknown 方法不崩服务存活/真命令帮助四要素/排除与未知命令无伪造帮助）。规范实证：2026-07-28 无状态契约由 rmcp 强制（请求须带 _meta protocolVersion + clientCapabilities；Mcp-Name 头与 body 一致）。真机跨设备验收（真实 MCP 客户端接入）待用户场景。
 
+## 7.8.1 本地 Realtime Agent Session（范围评审后立项）
+
+Realtime Agent Session 是本机长连接桌面协作运行时，主循环是“感知 → 操作 → 核验 → 重新规划”。它不复用 `decide` 作为主循环，也不使用 MCP。Qwen Realtime 通过本地 function call schema 请求受控动作，本机 runtime 直接派发 actl 能力；`actl-mcp` 仍是独立远程适配，不参与实时链路。
+
+模型输入面包括用户语音/文字、目标窗口或区域的自适应屏幕帧、UIA `snapshot`/`find` 结果、前台/焦点/front-report、动作结果、错误码、`verify` 结果以及用户抢占/暂停/停止事件。默认不发送 API key、全量日志、无关窗口内容、原始键盘记录、密码、验证码或未经脱敏的敏感文本。
+
+会话事件含 `schema_version`、`session_id`、单调 `seq`、`source`、`kind`、可选停止代次和 `payload`。最小事件集合为 `user_input`、`screen_update`、`observation`、`tool_call`、`action_started`、`action_result`、`verification_result`、`needs_review`、`user_interrupted`、`session_paused`、`session_stopped`、`error`。用户停止/接管优先于模型未执行计划；写操作单通道串行；旧停止代次的写操作禁止继续或自动重放。
+
+第一阶段只开放 `snapshot`、`find`、`screenshot`、`get`、`front-report`、`click`、`type`、`verify` 的 function call。模型不能调用 shell、任意文件系统操作、任意坐标注入或绕过 UIA/授权护栏的内部函数。提示词使用版本化 YAML，运行记录模型和提示词内容摘要，密钥只从独立环境变量读取。实现契约见 [86](86-realtime-agent-session.md)。
+
 ## 7.9 探索模式与决策卡
 
 Plan 新增可选 `explore` 段；存在时 `steps` 必须为空（可省略键），运行走探索引擎而非静态步骤引擎。spec 四要素：`task`（≤160B 一句话）、`app`（≤80B 窗口锚）、`keywords`（1..16 个、各 ≤64B——词表投影与候选评分共用）、`goal`（只读断言族调用，verify/wait/verify-file 等；禁 click 等写命令、禁 bind）。`budgets` 缺省 {actions:12, decisions:6, wall_ms:600000}；auto_resume 与 explore 互斥。

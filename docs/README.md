@@ -55,6 +55,7 @@
 | [04-tech-decision.md](04-tech-decision.md) | 语言选型论证(Rust 主选/C# 备选)、技术栈清单、架构要点 |
 | [05-implementation-estimate.md](05-implementation-estimate.md) | 基于三个同类仓库实测的代码量与工期估算 |
 | [06-design-blueprint.md](06-design-blueprint.md) | 产品设计蓝图:命令面、JSON 输出协议、ref 机制、里程碑 |
+| [86-realtime-agent-session.md](86-realtime-agent-session.md) | 本地 Realtime Agent Session：双向事件、模型输入面、function call 边界与第一阶段验收 |
 
 **后续提案与专题研究（不覆盖现行规范）**
 
