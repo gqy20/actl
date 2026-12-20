@@ -96,3 +96,19 @@ verify
 密钥不进入提示词、日志、stdout 或版本库。当前阶段的连通测试只建立会话并
 输出 `session.updated`，不自动执行桌面写操作。
 
+## 8. 第三阶段媒体输入与闭环测试
+
+`actl-realtime` 提供同步媒体事件发送接口。`input_audio_buffer.append` 接收
+16 kHz、16-bit PCM 字节并进行 Base64 编码。`input_image_buffer.append` 接收
+JPEG 屏幕帧，限制原始帧不超过 190 KiB。`input_audio_buffer.commit` 在手动
+模式下提交当前音频和图像缓冲。
+
+`session.update` 声明 PCM 输入、24 kHz PCM 输出和紧凑视频表示。屏幕帧必须
+先有一段音频输入，随后与音频一起提交。当前接口只负责传输和格式护栏，屏幕
+采集仍由上层 actl 观察流程提供。
+
+测试夹具启动本地 WebSocket 服务，发送模拟的
+`response.function_call_arguments.done`，由运行时调用只读 actl 脚本，再验证
+`function_call_output` 和 `response.create` 回到服务端。测试不连接真实 Qwen，
+也不操作用户桌面。
+

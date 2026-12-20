@@ -1,6 +1,8 @@
 use std::env;
 use std::fs;
+use std::io::{Read, Write};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use actl_flow::realtime_prompt::RealtimePrompt;
 use serde::{Deserialize, Serialize};
@@ -67,6 +69,14 @@ fn dotenv_value(key: &str) -> Option<String> {
 
 pub type QwenSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 
+fn event_id(prefix: &str) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    format!("{prefix}_{millis}")
+}
+
 pub fn connect_qwen(config: &RealtimeConfig) -> Result<(QwenSocket, Value), String> {
     let mut request = config
         .url
@@ -98,7 +108,10 @@ pub fn connect_qwen(config: &RealtimeConfig) -> Result<(QwenSocket, Value), Stri
     Ok((socket, updated))
 }
 
-pub fn serve_function_calls(mut socket: QwenSocket, actl_bin: Option<&str>) -> Result<u64, String> {
+pub fn serve_function_calls<S: Read + Write>(
+    mut socket: WebSocket<S>,
+    actl_bin: Option<&str>,
+) -> Result<u64, String> {
     let mut handled = 0_u64;
     loop {
         let event = read_json(&mut socket)?;
@@ -117,7 +130,7 @@ pub fn serve_function_calls(mut socket: QwenSocket, actl_bin: Option<&str>) -> R
     Ok(handled)
 }
 
-fn read_json(socket: &mut QwenSocket) -> Result<Value, String> {
+fn read_json<S: Read + Write>(socket: &mut WebSocket<S>) -> Result<Value, String> {
     let message = socket
         .read()
         .map_err(|e| format!("realtime receive failed: {e}"))?;
@@ -127,6 +140,85 @@ fn read_json(socket: &mut QwenSocket) -> Result<Value, String> {
         }
         other => Err(format!("expected realtime JSON event, received {}", other)),
     }
+}
+
+pub fn audio_append_event(pcm: &[u8]) -> Value {
+    json!({
+        "event_id": event_id("audio"),
+        "type": "input_audio_buffer.append",
+        "audio": base64_encode(pcm)
+    })
+}
+
+pub fn image_append_event(jpeg: &[u8]) -> Result<Value, String> {
+    if jpeg.len() > 190 * 1024 {
+        return Err("screen frame exceeds the 190 KiB raw image budget".to_string());
+    }
+    if !is_jpeg(jpeg) {
+        return Err("screen frame must be JPEG data".to_string());
+    }
+    Ok(json!({
+        "event_id": event_id("image"),
+        "type": "input_image_buffer.append",
+        "image": base64_encode(jpeg)
+    }))
+}
+
+pub fn input_commit_event() -> Value {
+    json!({"event_id": event_id("commit"), "type":"input_audio_buffer.commit"})
+}
+
+pub fn send_audio<S: Read + Write>(socket: &mut WebSocket<S>, pcm: &[u8]) -> Result<(), String> {
+    socket
+        .send(Message::Text(audio_append_event(pcm).to_string().into()))
+        .map_err(|e| format!("audio input send failed: {e}"))
+}
+
+pub fn send_screen_frame<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    jpeg: &[u8],
+) -> Result<(), String> {
+    let event = image_append_event(jpeg)?;
+    socket
+        .send(Message::Text(event.to_string().into()))
+        .map_err(|e| format!("screen frame send failed: {e}"))
+}
+
+pub fn commit_input<S: Read + Write>(socket: &mut WebSocket<S>) -> Result<(), String> {
+    socket
+        .send(Message::Text(input_commit_event().to_string().into()))
+        .map_err(|e| format!("input commit send failed: {e}"))
+}
+
+fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.len() >= 4
+        && bytes[0] == 0xff
+        && bytes[1] == 0xd8
+        && bytes[bytes.len() - 2] == 0xff
+        && bytes[bytes.len() - 1] == 0xd9
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        output.push(ALPHABET[(first >> 2) as usize] as char);
+        output.push(ALPHABET[(((first & 0x03) << 4) | (second >> 4)) as usize] as char);
+        output.push(if chunk.len() > 1 {
+            ALPHABET[(((second & 0x0f) << 2) | (third >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        output.push(if chunk.len() > 2 {
+            ALPHABET[(third & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    output
 }
 
 pub fn session_update(config: &RealtimeConfig, prompt: &RealtimePrompt) -> Result<Value, String> {
@@ -141,6 +233,11 @@ pub fn session_update(config: &RealtimeConfig, prompt: &RealtimePrompt) -> Resul
             "modalities": ["text", "audio"],
             "voice": "Tina",
             "instructions": rendered.system,
+            "audio": {
+                "input": {"format": {"type": "pcm", "sample_rate": 16000}},
+                "output": {"format": {"type": "pcm", "sample_rate": 24000}}
+            },
+            "video": {"input": {"representation_compact": "normal"}},
             "turn_detection": null,
             "tools": tools
         }
@@ -195,6 +292,20 @@ pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Val
         }
     };
     let bin = actl_bin.unwrap_or("actl");
+    #[cfg(test)]
+    let mut command = if bin.ends_with(".cmd") || bin.ends_with(".bat") {
+        let mut command = Command::new("cmd.exe");
+        command.arg("/D").arg("/S").arg("/C").arg(bin);
+        command
+    } else {
+        Command::new(bin)
+    };
+    #[cfg(test)]
+    let output = command
+        .args(&args)
+        .output()
+        .map_err(|e| format!("actl launch failed: {e}"))?;
+    #[cfg(not(test))]
     let output = Command::new(bin)
         .args(&args)
         .output()
@@ -314,5 +425,76 @@ mod tests {
         assert_eq!(messages[0]["item"]["call_id"], "c1");
         assert_eq!(messages[1]["type"], "response.create");
         assert!(messages[0]["item"]["output"].as_str().is_some());
+    }
+
+    #[test]
+    fn websocket_function_call_round_trip_dispatches_local_read_only_actl() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let script =
+            std::env::temp_dir().join(format!("actl-realtime-e2e-{}.cmd", event_id("test")));
+        fs::write(
+            &script,
+            "@echo {\"ok\":true,\"data\":{\"source\":\"fixture\"}}\r\n",
+        )
+        .expect("write fixture actl");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept fixture client");
+            let mut socket = tungstenite::accept(stream).expect("websocket fixture handshake");
+            socket
+                .send(Message::Text(
+                    json!({"type":"response.function_call_arguments.done","call_id":"call_e2e","name":"actl_snapshot","arguments":"{}"})
+                        .to_string()
+                        .into(),
+                ))
+                .expect("send model function call");
+            let first = socket.read().expect("read function output");
+            let second = socket.read().expect("read continuation");
+            socket
+                .send(Message::Text(
+                    json!({"type":"response.done"}).to_string().into(),
+                ))
+                .expect("send response done");
+            (first, second)
+        });
+        let (client, _) =
+            tungstenite::connect(format!("ws://{address}")).expect("websocket fixture client");
+        let handled = serve_function_calls(client, script.to_str()).expect("serve call");
+        assert_eq!(handled, 1);
+        let (first, second) = server.join().expect("join fixture server");
+        let first = match first {
+            Message::Text(text) => serde_json::from_str::<Value>(&text).expect("output JSON"),
+            other => panic!("expected output text, got {other:?}"),
+        };
+        assert_eq!(first["item"]["type"], "function_call_output");
+        assert_eq!(first["item"]["call_id"], "call_e2e");
+        assert!(
+            first["item"]["output"]
+                .as_str()
+                .is_some_and(|value| value.contains("fixture"))
+        );
+        let second = match second {
+            Message::Text(text) => serde_json::from_str::<Value>(&text).expect("continuation JSON"),
+            other => panic!("expected continuation text, got {other:?}"),
+        };
+        assert_eq!(second["type"], "response.create");
+        let _ = fs::remove_file(script);
+    }
+
+    #[test]
+    fn media_events_encode_audio_and_validate_jpeg_frames() {
+        let audio = audio_append_event(b"foo");
+        assert_eq!(audio["type"], "input_audio_buffer.append");
+        assert_eq!(audio["audio"], "Zm9v");
+        assert_eq!(
+            image_append_event(&[0xff, 0xd8, 1, 0xff, 0xd9]).expect("jpeg frame")["type"],
+            "input_image_buffer.append"
+        );
+        assert!(image_append_event(b"png").is_err());
+        assert!(image_append_event(&vec![0xff; 190 * 1024 + 1]).is_err());
+        assert_eq!(input_commit_event()["type"], "input_audio_buffer.commit");
     }
 }

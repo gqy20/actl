@@ -14,6 +14,8 @@
 
 ### Added
 
+- **Realtime Agent Session 第三阶段媒体输入与闭环测试**：新增 PCM 音频、JPEG 屏幕帧和手动提交事件，加入格式与大小护栏；本地 WebSocket 夹具验证模型只读 function call 经 actl 执行后回传结果并触发继续响应。
+
 - **Qwen Realtime 第二阶段最小接入**：新增 `actl-realtime` 同步 WebSocket 边界，读取 `.env`/`ACTL_OMNI_API_KEY` 建立 `session.created` → `session.update` → `session.updated` 会话，并提供本地只读 actl function-call 白名单和结果回传。连通冒烟不执行桌面写操作，MCP 仍不在实时链路内。
 
 - **Realtime Agent Session 第一阶段协议骨架(spec, [06 §7.8.1](docs/06-design-blueprint.md), [86](docs/86-realtime-agent-session.md))**：新增本地双向实时会话事件模型（`session_id`、单调 `seq`、来源、事件类型、停止代次）和版本化 YAML 提示词解析/渲染契约；第一阶段明确 Qwen function calling 直连本地 actl，不把 MCP 放入实时链路。加入默认实时 agent 提示词样例，校验用户输入、观察、动作、核验、抢占、暂停、停止和错误事件的协议形状；真实音视频 transport、模型连接和桌面写入留待后续阶段。
