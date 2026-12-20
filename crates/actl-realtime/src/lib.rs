@@ -472,22 +472,27 @@ pub fn spawn_media_capture() -> Result<MediaCapture, String> {
                         "desktop",
                         "-frames:v",
                         "1",
+                        "-vf",
+                        "scale=1280:-2",
                         "-f",
                         "image2pipe",
                         "-vcodec",
                         "mjpeg",
                         "-q:v",
-                        "6",
+                        "8",
                         "pipe:1",
                     ])
                     .stderr(Stdio::null())
                     .output();
-                if let Ok(output) = output
-                    && output.status.success()
-                    && image_append_event(&output.stdout).is_ok()
-                    && screen_tx.send(output.stdout).is_err()
-                {
-                    break;
+                if let Ok(output) = output {
+                    // shortcut: accept a valid JPEG even when gdigrab reports a
+                    // teardown error after emitting one frame, upgrade to a
+                    // dedicated capture API when the backend is replaced.
+                    if image_append_event(&output.stdout).is_ok()
+                        && screen_tx.send(output.stdout).is_err()
+                    {
+                        break;
+                    }
                 }
                 let elapsed = started.elapsed();
                 if elapsed < std::time::Duration::from_millis(1000) {
@@ -631,6 +636,8 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
             .unwrap_or(1),
     );
     let execution_mode = ExecutionMode::from_env();
+    let mut accepted_screen_frames = 0_u64;
+    let mut submitted_screen_frames = 0_u64;
     loop {
         if let Some(display) = display.as_deref_mut()
             && let Some(control) = display.control()
@@ -659,6 +666,21 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 if speech_active && silent_chunks >= 25 {
                     for jpeg in visual_context.drain_for_turn() {
                         send_screen_frame(socket, &jpeg)?;
+                        submitted_screen_frames = submitted_screen_frames.saturating_add(1);
+                        if let Some(display) = display.as_deref_mut() {
+                            let detail = format!(
+                                "bytes={};submitted={};accepted={}",
+                                jpeg.len(),
+                                submitted_screen_frames,
+                                accepted_screen_frames
+                            );
+                            display.audit(
+                                "submitted",
+                                "screen_frame",
+                                Some(&detail),
+                                AuditMetrics::default(),
+                            );
+                        }
                     }
                     commit_input(socket)?;
                     if let Some(display) = display.as_deref_mut() {
@@ -670,6 +692,21 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
             }
             while let Ok(jpeg) = media.screen_rx.try_recv() {
                 if screen_gate.accept(&jpeg, actl_core::state::unix_ms()) {
+                    accepted_screen_frames = accepted_screen_frames.saturating_add(1);
+                    if let Some(display) = display.as_deref_mut() {
+                        let detail = format!(
+                            "bytes={};accepted={};queued={}",
+                            jpeg.len(),
+                            accepted_screen_frames,
+                            visual_context.len()
+                        );
+                        display.audit(
+                            "accepted",
+                            "screen_frame",
+                            Some(&detail),
+                            AuditMetrics::default(),
+                        );
+                    }
                     visual_context.push(jpeg);
                 }
             }
