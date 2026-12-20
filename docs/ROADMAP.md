@@ -19,6 +19,7 @@
 ### 高优先（用户标记）
 
 - [ ] **Realtime Agent Session（Skydive 类实时桌面协作，范围评审后立项）**：把 Qwen Realtime 或兼容 provider 接入为独立的本地长连接会话运行时，不复用 `decide` 作为主循环，也不把 MCP 放进实时链路。会话同时接收用户语音/文字、屏幕帧和 actl 结构化观察；模型通过本地 function call 产生新的 actl 操作，actl 将动作结果、核验结果和错误事件回传模型，支持用户中途改向、抢占、急停、断线和有界恢复。`decide` 保留为候选消歧、危险升级和一次性咨询子能力。
+  - [ ] 第二阶段后续：接入音频/屏幕帧输入、实时用户改向和 actl 事件回传，补齐写操作的授权、核验、停止代次和断线恢复。
   - **模型输入面**：用户语音/文字、目标窗口或区域的自适应屏幕帧、UIA snapshot/find 结果、前台/焦点/front-report、tool call 结果、verify 结果、用户抢占和会话控制事件。默认不发送 API key、全量日志、无关窗口内容、原始键盘记录或未经脱敏的敏感文本。
   - **本地边界**：Realtime transport、音视频输入、会话状态、事件仲裁和显示反馈放在本地 agent-session 适配层；Qwen 只获得受控 function-call schema，不获得 shell、任意坐标注入或网络访问 actl 的能力。每个写操作仍经过现有动作卡、前台/输入让行、停止代次和结果核验；MCP 远程服务不参与该路径。
   - **双向事件协议**：定义 `session_id`、单调 `seq`、`source`、取消/停止代次和事件类型，至少覆盖 `user_input`、`screen_update`、`observation`、`tool_call`、`action_started`、`action_result`、`verification_result`、`needs_review`、`user_interrupted`、`session_paused`、`session_stopped`、`error`。本机采用受控双向 session 通道，不把长会话伪装成独立 CLI 轮询。

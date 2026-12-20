@@ -79,6 +79,17 @@ name = "actl-physical"
 version = "0.2.3"
 
 [[package]]
+name = "actl-realtime"
+version = "0.2.3"
+dependencies = [
+ "actl-core",
+ "actl-flow",
+ "serde",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
 name = "actl-uia"
 version = "0.2.3"
 dependencies = [
@@ -2108,6 +2119,7 @@ dependencies = [
  "http",
  "httparse",
  "log",
+ "native-tls",
  "rand 0.9.5",
  "sha1",
  "thiserror",

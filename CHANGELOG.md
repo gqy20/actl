@@ -14,6 +14,8 @@
 
 ### Added
 
+- **Qwen Realtime 第二阶段最小接入**：新增 `actl-realtime` 同步 WebSocket 边界，读取 `.env`/`ACTL_OMNI_API_KEY` 建立 `session.created` → `session.update` → `session.updated` 会话，并提供本地只读 actl function-call 白名单和结果回传。连通冒烟不执行桌面写操作，MCP 仍不在实时链路内。
+
 - **Realtime Agent Session 第一阶段协议骨架(spec, [06 §7.8.1](docs/06-design-blueprint.md), [86](docs/86-realtime-agent-session.md))**：新增本地双向实时会话事件模型（`session_id`、单调 `seq`、来源、事件类型、停止代次）和版本化 YAML 提示词解析/渲染契约；第一阶段明确 Qwen function calling 直连本地 actl，不把 MCP 放入实时链路。加入默认实时 agent 提示词样例，校验用户输入、观察、动作、核验、抢占、暂停、停止和错误事件的协议形状；真实音视频 transport、模型连接和桌面写入留待后续阶段。
 
 - **引擎侧 auto_resume 消费与自动续跑标注解歧——升级校准正面类的生产者(spec(flow)+spec(core),2026-11-29,[06 §7.11](docs/06-design-blueprint.md)/[85 §6-§7](docs/85-escalation-taxonomy.md)/[32](docs/32-desktop-handoff.md))**：升级校准上线以来 `machine_recovered`(本可以不惊动人)没有任何运行时生产者——所有升级点都停 Paused/NeedsReview/Failed,判定模型的 P/R/F1 正面类结构性测不出来。两条机器自愈通道落地:①**引擎侧**(schema 预留字段转正):计划显式声明 `auto_resume: action_failed` 后,只读步的观察通道瞬态失败(STALE_REF/TIMEOUT/NOT_FOUND/INTERNAL,与 bounded 有界重试同面)在升级事件照常留痕后 5s 结算自动重派发一次,预算 2/run(`Run.auto_resumes` 持久计数,先预留后重派——崩溃不退款;显式 resume 不刷新;写步/非瞬态码/`on_failure: fail`/skip_section 均不自动续);②**显示端标注解歧**:修复探测驱动的派发控制记录带 `auto=true`,校准 `label_of` 归 `machine_recovered`(此前 `source=signal_control` 被误标 `resolved_by_human`,与 pardon 同类已知局限)——pardon 有意保持 human(人的决定)。两层独立预算、结构性不双重派发(引擎续跑期间 run 为 Running,显示端探测只碰 paused+action_failed)。落点留痕语义:每次自动续跑前的失败都是独立升级点(卡 id 按 attempt 区分),三连同码照旧升级 route_defect 信号。Run 状态 golden 增字段(旧状态文件缺省 0 兼容);`flow_contract`/`escalation_events`/`escalate_corpus` 三层测试覆盖(自愈/预算耗尽/写步不续/非瞬态不续/settle 让行/旧状态兼容/auto 记录标注)。

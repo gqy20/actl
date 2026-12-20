@@ -79,3 +79,20 @@ verify
 7. 危险操作进入 `needs_review`
 8. provider/actl 断线、非法 function call 和窗口关闭后的暂停
 
+## 7. 第二阶段最小实现
+
+`actl-realtime` 提供同步 WebSocket 边界适配，默认连接
+`qwen3.8-omni-flash-realtime`，也可通过 `ACTL_OMNI_REALTIME_WS_URL` 和
+`ACTL_OMNI_REALTIME_MODEL` 覆盖。握手后先等待 `session.created`，再发送
+`session.update`，只有收到 `session.updated` 才视为会话建立成功。
+
+本地 function call 目前只开放三个只读工具：`actl_snapshot`、
+`actl_front_report` 和 `actl_get`。`response.function_call_arguments.done`
+由本机解析并派发到 `actl` 子进程，结果通过 `function_call_output` 回传，
+随后发送 `response.create`。未知工具和参数错误在本机拒绝，不经过 shell，
+也不进入 MCP。
+
+运行时从 `ACTL_OMNI_API_KEY` 读取密钥，开发环境可从仓库根目录 `.env` 读取，
+密钥不进入提示词、日志、stdout 或版本库。当前阶段的连通测试只建立会话并
+输出 `session.updated`，不自动执行桌面写操作。
+

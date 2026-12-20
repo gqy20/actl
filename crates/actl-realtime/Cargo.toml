@@ -1,0 +1,22 @@
+[package]
+name = "actl-realtime"
+description = "Qwen Omni Realtime WebSocket boundary and local actl function-call bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+actl-core = { path = "../actl-core" }
+actl-flow = { path = "../actl-flow" }
+serde.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "actl-realtime"
+path = "src/main.rs"
