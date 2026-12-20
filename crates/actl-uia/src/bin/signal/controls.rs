@@ -312,7 +312,84 @@ unsafe fn refresh(hwnd: HWND) {
     let id = BOUND_FLOW.get().and_then(|id| id.as_deref());
     refresh_with(hwnd, &paths, id);
 }
+
+unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeDisplayState) {
+    let paused = realtime.status == "paused";
+    let stopped = realtime.status == "stopped";
+    let title = if realtime.title.is_empty() {
+        "Realtime 会话"
+    } else {
+        &realtime.title
+    };
+    let mut body = realtime.stage.clone();
+    if !realtime.function_call.is_empty() {
+        body.push_str(&format!("\n本地工具：{}", realtime.function_call));
+    }
+    if !realtime.actl_result.is_empty() {
+        body.push_str(&format!("\nactl 结果：{}", realtime.actl_result));
+    }
+    let records = if realtime.function_call.is_empty() {
+        "暂无 function call".to_string()
+    } else {
+        format!(
+            "function call：{}\r\nactl 结果：{}",
+            realtime.function_call, realtime.actl_result
+        )
+    };
+    set_text(hwnd, 102, title);
+    set_text(hwnd, 103, &realtime.stage);
+    set_text(hwnd, 100, &body);
+    set_text(hwnd, 106, &records);
+    let diagnostic = format!(
+        "session_id：{}\r\nseq：{}\r\nstatus：{}",
+        realtime.session_id, realtime.seq, realtime.status
+    );
+    set_text(hwnd, 107, &diagnostic);
+    set_text(hwnd, 101, &realtime.feedback);
+    visible(hwnd, 101, !realtime.feedback.is_empty());
+    visible(hwnd, 10, !paused && !stopped);
+    visible(hwnd, 11, paused && !stopped);
+    visible(hwnd, 12, !stopped);
+    visible(hwnd, 13, paused && !stopped);
+    set_text(hwnd, 10, "暂停");
+    set_text(hwnd, 11, "接管桌面");
+    set_text(hwnd, 13, "继续会话");
+    set_text(hwnd, 12, "停止");
+    let _ = EnableWindow(
+        GetDlgItem(Some(hwnd), 10).unwrap_or_default(),
+        !paused && !stopped,
+    );
+    let _ = EnableWindow(
+        GetDlgItem(Some(hwnd), 11).unwrap_or_default(),
+        paused && !stopped,
+    );
+    let _ = EnableWindow(
+        GetDlgItem(Some(hwnd), 13).unwrap_or_default(),
+        paused && !stopped,
+    );
+    let _ = EnableWindow(GetDlgItem(Some(hwnd), 12).unwrap_or_default(), !stopped);
+    let json = serde_json::json!({
+        "version":1, "title":title, "status":realtime.stage, "tone":if stopped {"error"} else if paused {"waiting"} else {"working"},
+        "body":body, "records":text(hwnd,106), "diagnostics":text(hwnd,107), "feedback":realtime.feedback,
+        "primary":if paused {"接管桌面"} else {"暂停"}, "primaryEnabled":!stopped,
+        "stop":if stopped {"已停止"} else {"停止"}, "shortcut":if stopped {""} else {"Ctrl+Alt+F12"}
+    }).to_string();
+    super::web_details::tick(hwnd, &json);
+    let web = super::web_details::active(hwnd);
+    for id in [100, 103, 14, 17] {
+        visible(hwnd, id, !web);
+    }
+    visible(hwnd, 101, !web && !realtime.feedback.is_empty());
+    visible(hwnd, 106, !web);
+    visible(hwnd, 107, !web && EXPANDED.with(|v| v.get()));
+    layout(hwnd, GetDpiForWindow(hwnd));
+}
+
 pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&str>) {
+    if let Some(realtime) = paths.read_realtime() {
+        refresh_realtime(hwnd, &realtime);
+        return;
+    }
     let stopped = paths.stop_requested();
     let repair = paths.execution_generation().is_err();
     let state = id.and_then(|id| flow_ui::read(paths, id));
@@ -543,6 +620,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LOCAL_ERROR.with(|e| e.borrow_mut().clear());
             flow_ui::clear_message();
             set_text(hwnd, 101, "");
+            if let Some(realtime) = SignalPaths::default().read_realtime()
+                && matches!(wp.0 & 0xffff, 10 | 11 | 12 | 13)
+            {
+                let command = match wp.0 & 0xffff {
+                    10 => "pause",
+                    11 => "takeover",
+                    12 => "stop",
+                    13 => "continue",
+                    _ => "",
+                };
+                let result = SignalPaths::default().request_realtime(&realtime.session_id, command);
+                if let Err(error) = result {
+                    LOCAL_ERROR.with(|e| *e.borrow_mut() = format!("实时会话控制失败：{error}"));
+                }
+                refresh(hwnd);
+                return LRESULT(0);
+            }
             let result = match wp.0 & 0xffff {
                 10 | 11 => current()
                     .ok_or_else(|| "没有可操作的流程".into())

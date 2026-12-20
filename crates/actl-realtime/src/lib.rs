@@ -22,6 +22,59 @@ pub struct RealtimeConfig {
     pub prompt_path: String,
 }
 
+pub struct RealtimeDisplayPublisher {
+    paths: actl_core::state::SignalPaths,
+    state: actl_core::realtime::RealtimeDisplayState,
+}
+
+impl RealtimeDisplayPublisher {
+    fn new(title: &str) -> Self {
+        Self {
+            paths: actl_core::state::SignalPaths::default(),
+            state: actl_core::realtime::RealtimeDisplayState {
+                version: actl_core::realtime::REALTIME_DISPLAY_SCHEMA_VERSION,
+                session_id: event_id("rt"),
+                title: title.to_string(),
+                status: "connecting".into(),
+                stage: "连接中".into(),
+                function_call: String::new(),
+                actl_result: String::new(),
+                feedback: String::new(),
+                seq: 0,
+                updated_ms: 0,
+            },
+        }
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.state.session_id
+    }
+
+    pub fn publish(
+        &mut self,
+        status: &str,
+        stage: &str,
+        function_call: &str,
+        actl_result: &str,
+        feedback: &str,
+    ) {
+        self.state.status = status.to_string();
+        self.state.stage = stage.to_string();
+        self.state.function_call = function_call.to_string();
+        self.state.actl_result = actl_result.to_string();
+        self.state.feedback = feedback.to_string();
+        self.state.seq = self.state.seq.saturating_add(1);
+        self.state.updated_ms = actl_core::state::unix_ms();
+        if let Err(error) = self.paths.write_realtime(&self.state) {
+            eprintln!("[actl-realtime] realtime display state unavailable: {error}");
+        }
+    }
+
+    fn control(&self) -> Option<actl_core::realtime::RealtimeControl> {
+        self.paths.take_realtime_control(&self.state.session_id)
+    }
+}
+
 impl RealtimeConfig {
     pub fn from_env() -> Result<Self, String> {
         let api_key = env_or_dotenv("ACTL_OMNI_API_KEY")
@@ -69,6 +122,20 @@ fn dotenv_value(key: &str) -> Option<String> {
 
 pub type QwenSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 
+pub fn set_read_timeout(
+    socket: &mut QwenSocket,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let result = match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => Some(stream.set_read_timeout(Some(timeout))),
+        MaybeTlsStream::NativeTls(stream) => Some(stream.get_ref().set_read_timeout(Some(timeout))),
+        _ => None,
+    };
+    result
+        .ok_or_else(|| "unsupported realtime WebSocket stream".to_string())?
+        .map_err(|e| format!("realtime read timeout setup failed: {e}"))
+}
+
 fn event_id(prefix: &str) -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -77,7 +144,11 @@ fn event_id(prefix: &str) -> String {
     format!("{prefix}_{millis}")
 }
 
-pub fn connect_qwen(config: &RealtimeConfig) -> Result<(QwenSocket, Value), String> {
+pub fn connect_qwen(
+    config: &RealtimeConfig,
+) -> Result<(QwenSocket, Value, RealtimeDisplayPublisher), String> {
+    let mut display = RealtimeDisplayPublisher::new(&config.model);
+    display.publish("connecting", "正在连接助手", "", "", "");
     let mut request = config
         .url
         .clone()
@@ -105,17 +176,76 @@ pub fn connect_qwen(config: &RealtimeConfig) -> Result<(QwenSocket, Value), Stri
     if updated.get("type").and_then(Value::as_str) == Some("error") {
         return Err(format!("session.update rejected: {}", updated));
     }
-    Ok((socket, updated))
+    display.publish("listening", "可以说话或输入新要求", "", "", "");
+    Ok((socket, updated, display))
 }
 
 pub fn serve_function_calls<S: Read + Write>(
     mut socket: WebSocket<S>,
     actl_bin: Option<&str>,
 ) -> Result<u64, String> {
+    serve_function_calls_with_display(&mut socket, actl_bin, None)
+}
+
+pub fn serve_function_calls_with_display<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    actl_bin: Option<&str>,
+    mut display: Option<&mut RealtimeDisplayPublisher>,
+) -> Result<u64, String> {
     let mut handled = 0_u64;
     loop {
-        let event = read_json(&mut socket)?;
+        if let Some(display) = display.as_deref_mut()
+            && let Some(control) = display.control()
+        {
+            match control.command.as_str() {
+                "pause" | "takeover" => {
+                    display.publish("paused", "已暂停，你可以接管", "", "", "用户请求暂停")
+                }
+                "continue" => display.publish("listening", "可以说话或输入新要求", "", "", ""),
+                "stop" => {
+                    display.publish("stopped", "本次已停止", "", "", "用户请求停止");
+                    return Ok(handled);
+                }
+                _ => {}
+            }
+        }
+        let event = match read_json(&mut *socket) {
+            Ok(event) => event,
+            Err(error) if error.contains("timed out") || error.contains("would block") => continue,
+            Err(error) => return Err(error),
+        };
+        if let Some(display) = display.as_deref_mut()
+            && event.get("type").and_then(Value::as_str)
+                == Some("response.function_call_arguments.done")
+        {
+            display.publish(
+                "working",
+                "正在执行本地工具",
+                event
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知工具"),
+                "",
+                "",
+            );
+        }
         if let Some(messages) = handle_function_call_event(&event, actl_bin)? {
+            if let Some(display) = display.as_deref_mut() {
+                let result = messages
+                    .first()
+                    .and_then(|message| message["item"]["output"].as_str())
+                    .unwrap_or("");
+                display.publish(
+                    "working",
+                    "已收到本地结果，正在继续",
+                    event
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("未知工具"),
+                    result,
+                    "",
+                );
+            }
             for message in messages {
                 socket
                     .send(Message::Text(message.to_string().into()))
@@ -124,7 +254,11 @@ pub fn serve_function_calls<S: Read + Write>(
             handled = handled.saturating_add(1);
         }
         if event.get("type").and_then(Value::as_str) == Some("response.done") {
-            break;
+            if let Some(display) = display.as_deref_mut() {
+                display.publish("listening", "可以说话或输入新要求", "", "", "");
+            } else {
+                break;
+            }
         }
     }
     Ok(handled)

@@ -90,7 +90,7 @@ if (bridge) {
     const tools = element('preview-tools');
     for (const [name, snapshot] of Object.entries(mocks)) {
       const button = document.createElement('button');
-      button.textContent = { paused: '暂停', running: '运行', completed: '完成', review: '待核对', unknown: '未知', stopped: '急停', long: '长内容' }[name] ?? name;
+      button.textContent = { paused: '暂停', running: '运行', completed: '完成', review: '待核对', unknown: '未知', stopped: '急停', long: '长内容', realtime: 'Realtime' }[name] ?? name;
       button.addEventListener('click', () => {
         tools.querySelectorAll('button').forEach(node => node.setAttribute('aria-pressed', String(node === button)));
         render(snapshot);

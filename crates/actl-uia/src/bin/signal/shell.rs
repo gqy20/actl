@@ -104,7 +104,11 @@ fn allow_close(_paths: &SignalPaths, message: u32, input_busy: Option<bool>) -> 
 pub(super) fn request_emergency_stop(source: &str) -> Result<(), String> {
     super::handoff::revoke();
     let lease = SignalPaths::default().display_lease();
-    SignalPaths::default()
+    let paths = SignalPaths::default();
+    if let Some(realtime) = paths.read_realtime() {
+        let _ = paths.request_realtime(&realtime.session_id, "stop");
+    }
+    paths
         .request_stop_from(
             source,
             EPOCH
@@ -210,6 +214,7 @@ unsafe fn tick(hwnd: HWND) {
     let (states, fallback_flow) = call_snapshot();
     let stop = stop_timestamp(&paths);
     let mut v = model::view(&states, now, stop, actl_uia::display_support::input_busy());
+    v = model::with_realtime(&paths, v);
     v.details.push_str(&paths.stop_details());
     // 常驻预授权的可见性补偿:青色描边(paint 层)+ 窗口标题文字版;正文不再加前缀。
     super::paint::set_preauth(paths.preauthorized());
@@ -811,6 +816,12 @@ unsafe fn primary(hwnd: HWND, control: model::Control) {
                 result
             }
         }
+        model::Control::RealtimePause { session_id } => SignalPaths::default()
+            .request_realtime(&session_id, "pause")
+            .map_err(|e| format!("实时会话暂停请求失败：{e}")),
+        model::Control::RealtimeTakeover { session_id } => SignalPaths::default()
+            .request_realtime(&session_id, "takeover")
+            .map_err(|e| format!("实时会话接管请求失败：{e}")),
         model::Control::Details => {
             details(hwnd);
             Ok(())

@@ -3,9 +3,11 @@
 //! This module only defines the ordered event envelope. Transport, audio/video
 //! capture, and model-specific function-call handling stay outside actl-core.
 
+use crate::state::{SignalPaths, unix_ms};
 use serde::{Deserialize, Serialize};
 
 pub const REALTIME_EVENT_SCHEMA_VERSION: u32 = 1;
+pub const REALTIME_DISPLAY_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +46,83 @@ pub struct RealtimeEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_generation: Option<u64>,
     pub payload: serde_json::Value,
+}
+
+/// Small, user-facing snapshot consumed by actl-signal. It deliberately carries
+/// summaries only. Raw audio, screenshots, prompts and secrets never enter it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealtimeDisplayState {
+    pub version: u32,
+    pub session_id: String,
+    pub title: String,
+    pub status: String,
+    pub stage: String,
+    #[serde(default)]
+    pub function_call: String,
+    #[serde(default)]
+    pub actl_result: String,
+    #[serde(default)]
+    pub feedback: String,
+    pub seq: u64,
+    pub updated_ms: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealtimeControl {
+    pub version: u32,
+    pub session_id: String,
+    pub command: String,
+    pub requested_ms: u64,
+}
+
+impl SignalPaths {
+    pub fn realtime_file(&self) -> std::path::PathBuf {
+        self.dir.join("realtime.json")
+    }
+
+    pub fn realtime_control_file(&self) -> std::path::PathBuf {
+        self.dir.join("realtime-control.json")
+    }
+
+    pub fn read_realtime(&self) -> Option<RealtimeDisplayState> {
+        let value: RealtimeDisplayState =
+            serde_json::from_slice(&std::fs::read(self.realtime_file()).ok()?).ok()?;
+        (value.version == REALTIME_DISPLAY_SCHEMA_VERSION
+            && unix_ms().saturating_sub(value.updated_ms) <= 60_000)
+            .then_some(value)
+    }
+
+    pub fn write_realtime(&self, value: &RealtimeDisplayState) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let tmp = self.dir.join("realtime.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(value)?)?;
+        std::fs::rename(tmp, self.realtime_file())
+    }
+
+    pub fn request_realtime(&self, session_id: &str, command: &str) -> std::io::Result<()> {
+        let value = RealtimeControl {
+            version: REALTIME_DISPLAY_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            command: command.to_string(),
+            requested_ms: unix_ms(),
+        };
+        let tmp = self.dir.join("realtime-control.json.tmp");
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::write(&tmp, serde_json::to_vec(&value)?)?;
+        std::fs::rename(tmp, self.realtime_control_file())
+    }
+
+    pub fn take_realtime_control(&self, session_id: &str) -> Option<RealtimeControl> {
+        let path = self.realtime_control_file();
+        let value: RealtimeControl = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        if value.version != REALTIME_DISPLAY_SCHEMA_VERSION || value.session_id != session_id {
+            return None;
+        }
+        let _ = std::fs::remove_file(path);
+        Some(value)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -211,5 +290,39 @@ mod tests {
             RealtimeSession::new("session/with-slash"),
             Err("invalid realtime session id")
         );
+    }
+
+    #[test]
+    fn display_snapshot_round_trips_and_control_is_session_bound() {
+        let root = std::env::temp_dir().join(format!("actl-realtime-display-{}", unix_ms()));
+        let paths = SignalPaths::at(&root);
+        let state = RealtimeDisplayState {
+            version: REALTIME_DISPLAY_SCHEMA_VERSION,
+            session_id: "rt-test".into(),
+            title: "qwen".into(),
+            status: "working".into(),
+            stage: "正在执行本地工具".into(),
+            function_call: "actl_snapshot".into(),
+            actl_result: "ok".into(),
+            feedback: String::new(),
+            seq: 1,
+            updated_ms: unix_ms(),
+        };
+        paths
+            .write_realtime(&state)
+            .expect("write realtime display");
+        assert_eq!(paths.read_realtime(), Some(state));
+        paths
+            .request_realtime("other-session", "stop")
+            .expect("write stale control");
+        assert!(paths.take_realtime_control("rt-test").is_none());
+        paths
+            .request_realtime("rt-test", "pause")
+            .expect("write control");
+        assert_eq!(
+            paths.take_realtime_control("rt-test").map(|c| c.command),
+            Some("pause".into())
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

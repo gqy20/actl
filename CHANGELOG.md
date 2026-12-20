@@ -14,6 +14,8 @@
 
 ### Added
 
+- **Realtime 前端状态条与详情面板接入**：复用 `actl-signal` 展示 Realtime 会话阶段、function call 和 actl 结果摘要，增加暂停、接管桌面、继续会话和停止控制，并以带 session ID 的控制文件防止旧会话误操作。
+
 - **Realtime Agent Session 第三阶段媒体输入与闭环测试**：新增 PCM 音频、JPEG 屏幕帧和手动提交事件，加入格式与大小护栏；本地 WebSocket 夹具验证模型只读 function call 经 actl 执行后回传结果并触发继续响应。
 
 - **Qwen Realtime 第二阶段最小接入**：新增 `actl-realtime` 同步 WebSocket 边界，读取 `.env`/`ACTL_OMNI_API_KEY` 建立 `session.created` → `session.update` → `session.updated` 会话，并提供本地只读 actl function-call 白名单和结果回传。连通冒烟不执行桌面写操作，MCP 仍不在实时链路内。

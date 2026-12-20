@@ -112,3 +112,15 @@ JPEG 屏幕帧，限制原始帧不超过 190 KiB。`input_audio_buffer.commit` 
 `function_call_output` 和 `response.create` 回到服务端。测试不连接真实 Qwen，
 也不操作用户桌面。
 
+## 9. Realtime 前端呈现与控制
+
+Realtime 不另起显示进程，复用 `actl-signal` 的悬浮状态条和可展开详情面板。
+运行时把脱敏后的 `realtime.json` 写入现有信号目录，显示端轮询同一权威快照。
+快照只包含会话状态、当前阶段、function call 名称、actl 结果摘要和反馈文案，
+不包含密钥、音频、截图或完整模型输出。
+
+状态条的主控制按阶段变化：连接/监听/执行时显示“暂停”，暂停后显示“接管桌面”，
+停止使用现有急停入口。详情面板额外提供“继续会话”，并把控制写入带 session ID
+的 `realtime-control.json`。运行时只接受当前会话的控制，旧会话的控制文件不会生效。
+停止同时复用现有停止代次，防止旧动作恢复。
+

@@ -383,6 +383,16 @@ unsafe fn raster(view: &View, hover: u8, dpi: u32, expanded: bool) -> Result<Vec
                     bar(glyph_x + i as f32, 17. - gh / 2., 1., gh);
                 }
             }
+            super::model::Control::RealtimePause { .. } => {
+                bar(glyph_x, 11., 3., 12.);
+                bar(glyph_x + 7., 11., 3., 12.);
+            }
+            super::model::Control::RealtimeTakeover { .. } => {
+                for i in 0..10 {
+                    let gh = 14. - i as f32 * 1.3;
+                    bar(glyph_x + i as f32, 17. - gh / 2., 1., gh);
+                }
+            }
             super::model::Control::Details => {
                 outline(glyph_x, 12., 10., 10., 5.);
                 bar(glyph_x + 4.5, 16., 1., 4.);

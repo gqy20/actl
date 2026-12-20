@@ -39,6 +39,8 @@ pub struct View {
 pub enum Control {
     Pause { call: String, flow: Option<String> },
     Continue { flow: String },
+    RealtimePause { session_id: String },
+    RealtimeTakeover { session_id: String },
     Details,
 }
 impl Control {
@@ -46,9 +48,63 @@ impl Control {
         match self {
             Self::Pause { .. } => "暂停任务",
             Self::Continue { .. } => "检查并继续",
+            Self::RealtimePause { .. } => "暂停会话",
+            Self::RealtimeTakeover { .. } => "接管桌面",
             Self::Details => "查看状态与原因",
         }
     }
+}
+
+pub fn with_realtime(paths: &actl_core::state::SignalPaths, mut view: View) -> View {
+    let Some(state) = paths.read_realtime() else {
+        return view;
+    };
+    view.mode = match state.status.as_str() {
+        "connecting" | "working" => Mode::Running,
+        "paused" => Mode::Paused,
+        "stopped" => Mode::Stopped,
+        "done" => Mode::Done,
+        _ => Mode::Waiting,
+    };
+    view.label = state.stage.clone();
+    view.details = format!(
+        "{}\n会话：{}{}{}",
+        state.stage,
+        state.session_id,
+        if state.function_call.is_empty() {
+            String::new()
+        } else {
+            format!("\n本地工具：{}", state.function_call)
+        },
+        if state.actl_result.is_empty() {
+            String::new()
+        } else {
+            format!("\nactl 结果：{}", state.actl_result)
+        },
+    );
+    if !state.feedback.is_empty() {
+        view.details.push_str(&format!("\n{}", state.feedback));
+    }
+    view.second = [
+        "Realtime 会话".into(),
+        state.stage.clone(),
+        if state.function_call.is_empty() {
+            "等待输入".into()
+        } else {
+            state.function_call.clone()
+        },
+    ];
+    view.control = match state.status.as_str() {
+        "connecting" | "listening" | "working" => Control::RealtimePause {
+            session_id: state.session_id,
+        },
+        "paused" => Control::RealtimeTakeover {
+            session_id: state.session_id,
+        },
+        _ => Control::Details,
+    };
+    view.control_hint = view.control.label().into();
+    view
 }
 
 pub fn action_name(command: &str) -> &str {

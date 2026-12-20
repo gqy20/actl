@@ -1,4 +1,6 @@
-use actl_realtime::{RealtimeConfig, connect_qwen, serve_function_calls};
+use actl_realtime::{
+    RealtimeConfig, connect_qwen, serve_function_calls_with_display, set_read_timeout,
+};
 use serde_json::json;
 
 fn main() {
@@ -21,12 +23,17 @@ fn main() {
 
 fn run() -> Result<serde_json::Value, String> {
     let config = RealtimeConfig::from_env()?;
-    let (socket, updated) = connect_qwen(&config)?;
+    let (mut socket, updated, mut display) = connect_qwen(&config)?;
+    set_read_timeout(&mut socket, std::time::Duration::from_millis(250))?;
     let base = json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null)});
     if std::env::args().any(|arg| arg == "--connect-only") {
         return Ok(base);
     }
-    let handled = serve_function_calls(socket, std::env::var("ACTL_BIN").ok().as_deref())?;
+    let handled = serve_function_calls_with_display(
+        &mut socket,
+        std::env::var("ACTL_BIN").ok().as_deref(),
+        Some(&mut display),
+    )?;
     Ok(
         json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null),"function_calls_handled":handled}),
     )

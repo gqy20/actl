@@ -1378,6 +1378,8 @@ Realtime Agent Session 是本机长连接桌面协作运行时，主循环是“
 
 第一阶段只开放 `snapshot`、`find`、`screenshot`、`get`、`front-report`、`click`、`type`、`verify` 的 function call。模型不能调用 shell、任意文件系统操作、任意坐标注入或绕过 UIA/授权护栏的内部函数。提示词使用版本化 YAML，运行记录模型和提示词内容摘要，密钥只从独立环境变量读取。实现契约见 [86](86-realtime-agent-session.md)。
 
+Realtime 的用户可见快照写入信号目录 `realtime.json`，由现有 `actl-signal` 状态条和详情面板拉取。快照只包含会话状态、当前阶段、function call 名称、actl 结果摘要和反馈文案。暂停、接管、继续和停止写入带 `session_id` 的 `realtime-control.json`，运行时只接受当前会话控制；停止同时推进现有停止代次。
+
 ## 7.9 探索模式与决策卡
 
 Plan 新增可选 `explore` 段；存在时 `steps` 必须为空（可省略键），运行走探索引擎而非静态步骤引擎。spec 四要素：`task`（≤160B 一句话）、`app`（≤80B 窗口锚）、`keywords`（1..16 个、各 ≤64B——词表投影与候选评分共用）、`goal`（只读断言族调用，verify/wait/verify-file 等；禁 click 等写命令、禁 bind）。`budgets` 缺省 {actions:12, decisions:6, wall_ms:600000}；auto_resume 与 explore 互斥。
