@@ -14,6 +14,8 @@
 
 ### Added
 
+- **Realtime 延迟与媒体提交修正**：区分 response latency 与 session elapsed，修复默认 WebSocket 音频帧上限；屏幕帧不再单独提交音频，麦克风按语音能量和静音边界提交，避免无声时每秒触发模型响应。
+
 - **Realtime 真实媒体采集与会话审计**：新增显式 `--capture-media` 入口，通过 ffmpeg DirectShow/GDI 采集麦克风 PCM 和桌面 JPEG，按 20ms 音频块与每秒屏幕帧节流提交；新增脱敏 `realtime-events.jsonl` 审计、token usage、事件延迟和详情面板运行时统计，调试输出沿用 `ACTL_TRACE` 的 stderr/文件旁路。
 
 - **Realtime 前端状态条与详情面板接入**：复用 `actl-signal` 展示 Realtime 会话阶段、function call 和 actl 结果摘要，增加暂停、接管桌面、继续会话和停止控制，并以带 session ID 的控制文件防止旧会话误操作。

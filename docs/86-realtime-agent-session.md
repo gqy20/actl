@@ -92,6 +92,10 @@ verify
 随后发送 `response.create`。未知工具和参数错误在本机拒绝，不经过 shell，
 也不进入 MCP。
 
+`actl_list_windows` 使用 `list-windows --native` 快路径，只读取 Win32 顶层窗口和
+显示器拓扑，不触发 UIA 全量树遍历。需要控件内容时才进入 `snapshot` 或
+`front-report`，避免把重观察放在每次实时对话的首个工具调用上。
+
 运行时从 `ACTL_OMNI_API_KEY` 读取密钥，开发环境可从仓库根目录 `.env` 读取，
 密钥不进入提示词、日志、stdout 或版本库。当前阶段的连通测试只建立会话并
 输出 `session.updated`，不自动执行桌面写操作。
@@ -137,5 +141,8 @@ Realtime 不另起显示进程，复用 `actl-signal` 的悬浮状态条和可�
 脱敏摘要，原始音频、截图、密钥、完整提示词和完整模型输出不落盘。
 `ACTL_TRACE=1` 或 `ACTL_TRACE_FILE` 会额外输出 realtime 事件调试打点，仍只走
 stderr 或指定文件，不污染 actl stdout JSON envelope。详情面板同时显示 token
-用量和会话运行时长。
+用量和会话运行时长。`latency_ms` 表示单次 response 从请求发出到
+`response.done` 的耗时，`elapsed_ms` 表示整个会话运行时长，两者不混用。
+屏幕帧只作为视觉输入发送，不单独提交音频缓冲。音频使用简单能量门，检测到
+连续语音后在静音边界提交，避免每秒屏幕帧触发一次新的模型响应。
 

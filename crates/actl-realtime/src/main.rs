@@ -34,6 +34,7 @@ fn run() -> Result<serde_json::Value, String> {
         && !text.trim().is_empty()
     {
         send_text(&mut socket, &text)?;
+        display.mark_request();
     }
     let capture_enabled = std::env::args().any(|arg| arg == "--capture-media");
     let mut media = if capture_enabled {

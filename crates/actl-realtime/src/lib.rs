@@ -30,6 +30,8 @@ pub struct RealtimeDisplayPublisher {
     state: actl_core::realtime::RealtimeDisplayState,
     started_ms: u64,
     audit_seq: u64,
+    request_started_ms: Option<u64>,
+    response_started_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -63,6 +65,8 @@ impl RealtimeDisplayPublisher {
             },
             started_ms,
             audit_seq: 0,
+            request_started_ms: None,
+            response_started_ms: None,
         }
     }
 
@@ -102,7 +106,7 @@ impl RealtimeDisplayPublisher {
             schema_version: actl_core::realtime::REALTIME_AUDIT_SCHEMA_VERSION,
             session_id: self.state.session_id.clone(),
             seq: self.audit_seq,
-            timestamp_ms: self.state.updated_ms,
+            timestamp_ms: actl_core::state::unix_ms(),
             kind: kind.to_string(),
             status: status.to_string(),
             detail: detail.map(str::to_string),
@@ -139,6 +143,10 @@ impl RealtimeDisplayPublisher {
         self.state.seq = self.state.seq.saturating_add(1);
         self.state.updated_ms = actl_core::state::unix_ms();
         self.state.elapsed_ms = self.state.updated_ms.saturating_sub(self.started_ms);
+        let response_latency = self
+            .response_started_ms
+            .map(|started| self.state.updated_ms.saturating_sub(started))
+            .unwrap_or(self.state.elapsed_ms);
         if let Err(error) = self.paths.write_realtime(&self.state) {
             eprintln!("[actl-realtime] realtime usage state unavailable: {error}");
         }
@@ -150,7 +158,7 @@ impl RealtimeDisplayPublisher {
                 input_tokens: input,
                 output_tokens: output,
                 total_tokens: total,
-                latency_ms: self.state.elapsed_ms,
+                latency_ms: response_latency,
             },
         );
     }
@@ -160,12 +168,21 @@ impl RealtimeDisplayPublisher {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or("unknown");
+        if kind == "response.created" {
+            self.response_started_ms = self
+                .request_started_ms
+                .or(Some(actl_core::state::unix_ms()));
+        }
         self.audit(
             "received",
             "model_event",
             Some(kind),
             AuditMetrics::default(),
         );
+    }
+
+    pub fn mark_request(&mut self) {
+        self.request_started_ms = Some(actl_core::state::unix_ms());
     }
 
     fn control(&self) -> Option<actl_core::realtime::RealtimeControl> {
@@ -263,37 +280,41 @@ pub fn spawn_media_capture() -> Result<MediaCapture, String> {
                 .filter(|value| !value.trim().is_empty())
                 .or_else(discover_audio_device)
                 .unwrap_or_else(|| "default".to_string());
-            let child = Command::new("ffmpeg")
-                .args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "dshow",
-                    "-i",
-                    &format!("audio={device}"),
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "16000",
-                    "-f",
-                    "s16le",
-                    "pipe:1",
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            let Ok(mut child) = child else { return };
-            let Some(mut stdout) = child.stdout.take() else {
-                return;
-            };
-            let mut chunk = vec![0_u8; 640];
             loop {
-                if stdout.read_exact(&mut chunk).is_err() || audio_tx.send(chunk.clone()).is_err() {
+                let output = Command::new("ffmpeg")
+                    .args([
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "dshow",
+                        "-i",
+                        &format!("audio={device}"),
+                        "-t",
+                        "1",
+                        "-ac",
+                        "1",
+                        "-ar",
+                        "16000",
+                        "-f",
+                        "s16le",
+                        "pipe:1",
+                    ])
+                    .stderr(Stdio::null())
+                    .output();
+                let Ok(output) = output else { return };
+                if !output.status.success() {
+                    return;
+                }
+                for chunk in output.stdout.chunks(640) {
+                    if audio_tx.send(chunk.to_vec()).is_err() {
+                        return;
+                    }
+                }
+                if output.stdout.is_empty() {
                     break;
                 }
             }
-            let _ = child.kill();
         })
         .map_err(|error| format!("audio capture thread failed: {error}"))?;
     let screen_thread = thread::Builder::new()
@@ -458,7 +479,8 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
     mut media: Option<&mut MediaCapture>,
 ) -> Result<u64, String> {
     let mut handled = 0_u64;
-    let mut audio_chunks = 0_u64;
+    let mut speech_active = false;
+    let mut silent_chunks = 0_u64;
     loop {
         if let Some(display) = display.as_deref_mut()
             && let Some(control) = display.control()
@@ -478,15 +500,23 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
         if let Some(media) = media.as_deref_mut() {
             while let Ok(pcm) = media.audio_rx.try_recv() {
                 send_audio(socket, &pcm)?;
-                audio_chunks = audio_chunks.saturating_add(1);
-                if audio_chunks >= 50 {
+                if audio_has_signal(&pcm) {
+                    speech_active = true;
+                    silent_chunks = 0;
+                } else if speech_active {
+                    silent_chunks = silent_chunks.saturating_add(1);
+                }
+                if speech_active && silent_chunks >= 25 {
                     commit_input(socket)?;
-                    audio_chunks = 0;
+                    if let Some(display) = display.as_deref_mut() {
+                        display.mark_request();
+                    }
+                    speech_active = false;
+                    silent_chunks = 0;
                 }
             }
             while let Ok(jpeg) = media.screen_rx.try_recv() {
                 send_screen_frame(socket, &jpeg)?;
-                commit_input(socket)?;
                 if let Some(display) = display.as_deref_mut() {
                     display.publish("working", "正在发送实时屏幕帧", "", "", "");
                 }
@@ -549,6 +579,9 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                     .send(Message::Text(message.to_string().into()))
                     .map_err(|e| format!("realtime function-call response failed: {e}"))?;
             }
+            if let Some(display) = display.as_deref_mut() {
+                display.mark_request();
+            }
             handled = handled.saturating_add(1);
         }
         if event.get("type").and_then(Value::as_str) == Some("response.done") {
@@ -560,6 +593,18 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
         }
     }
     Ok(handled)
+}
+
+fn audio_has_signal(pcm: &[u8]) -> bool {
+    let (samples, _) = pcm.as_chunks::<2>();
+    let active = samples
+        .iter()
+        .filter(|sample| {
+            let value = i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs();
+            value >= 800
+        })
+        .count();
+    active.saturating_mul(10) > samples.len()
 }
 
 fn read_json<S: Read + Write>(socket: &mut WebSocket<S>) -> Result<Value, String> {
@@ -721,7 +766,9 @@ pub struct FunctionCall {
 
 pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Value, String> {
     let args = match call.name.as_str() {
-        "actl_list_windows" if call.arguments == json!({}) => vec!["list-windows".to_string()],
+        "actl_list_windows" if call.arguments == json!({}) => {
+            vec!["list-windows".to_string(), "--native".to_string()]
+        }
         "actl_snapshot" if call.arguments == json!({}) => vec!["snapshot".to_string()],
         "actl_front_report" if call.arguments == json!({}) => vec!["front-report".to_string()],
         "actl_get" => {
@@ -975,5 +1022,11 @@ mod tests {
         assert_eq!(events[0]["type"], "conversation.item.create");
         assert_eq!(events[0]["item"]["content"][0]["text"], "读取前台窗口");
         assert_eq!(events[1]["type"], "response.create");
+    }
+
+    #[test]
+    fn audio_signal_gate_ignores_silence_and_detects_voice_level_samples() {
+        assert!(!audio_has_signal(&[0, 0, 10, 0]));
+        assert!(audio_has_signal(&[0xB0, 0x04, 0xB0, 0x04, 0xB0, 0x04]));
     }
 }
