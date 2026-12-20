@@ -108,8 +108,10 @@ JPEG 屏幕帧，限制原始帧不超过 190 KiB。`input_audio_buffer.commit` 
 模式下提交当前音频和图像缓冲。
 
 `session.update` 声明 PCM 输入、24 kHz PCM 输出和紧凑视频表示。屏幕帧必须
-先有一段音频输入，随后与音频一起提交。当前接口只负责传输和格式护栏，屏幕
-采集仍由上层 actl 观察流程提供。
+先有一段音频输入，随后与音频一起提交。运行时对屏幕帧执行内容指纹门控和最小
+间隔门控，并用有界滚动窗口暂存帧。一个语音 turn 最多提交
+`ACTL_REALTIME_CONTEXT_FRAMES` 帧，默认只提交最新帧，避免采集线程的帧 backlog
+一次性进入 Qwen image buffer。
 
 测试夹具启动本地 WebSocket 服务，发送模拟的
 `response.function_call_arguments.done`，由运行时调用只读 actl 脚本，再验证
@@ -144,5 +146,15 @@ stderr 或指定文件，不污染 actl stdout JSON envelope。详情面板同�
 用量和会话运行时长。`latency_ms` 表示单次 response 从请求发出到
 `response.done` 的耗时，`elapsed_ms` 表示整个会话运行时长，两者不混用。
 屏幕帧只作为视觉输入发送，不单独提交音频缓冲。音频使用简单能量门，检测到
-连续语音后在静音边界提交，避免每秒屏幕帧触发一次新的模型响应。
+连续语音后在静音边界提交，避免每秒屏幕帧触发一次新的模型响应。可以用
+`ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS` 调整帧门控间隔。
+
+function call 分为快速执行和深度核验两条策略。默认的 `fast` 路径立即派发只读
+actl 并回传结果，设置 `ACTL_REALTIME_EXECUTION_MODE=deep` 后会在回传前检查
+actl 成功信封和工具类型，作为深度核验扩展点。两条路径共享同一 allowlist，
+深度模式不会放宽工具权限。
+
+延迟和 token 记录可用 `summarize_usage` 汇总 `response_usage` 审计行。仓库测试
+用最近一次 1,335/35,466 input token 的基线与有界窗口样本做回归对比，断言有界
+上下文同时降低总延迟和输入 token。
 

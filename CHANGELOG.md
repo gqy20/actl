@@ -14,6 +14,11 @@
 
 ### Added
 
+- **Realtime 媒体上下文治理与执行分层**：屏幕帧增加内容指纹/最小间隔门控，按
+  `ACTL_REALTIME_CONTEXT_FRAMES` 保留有界滚动窗口，语音 turn 只提交窗口帧，避免
+  Qwen image buffer 累积导致 token 和延迟爆炸；function call 增加 fast/deep 执行
+  策略与本地核验边界；新增延迟、token 汇总和基线对比测试。
+
 - **Realtime 延迟与媒体提交修正**：区分 response latency 与 session elapsed，修复默认 WebSocket 音频帧上限；屏幕帧不再单独提交音频，麦克风按语音能量和静音边界提交，避免无声时每秒触发模型响应。
 
 - **Realtime 真实媒体采集与会话审计**：新增显式 `--capture-media` 入口，通过 ffmpeg DirectShow/GDI 采集麦克风 PCM 和桌面 JPEG，按 20ms 音频块与每秒屏幕帧节流提交；新增脱敏 `realtime-events.jsonl` 审计、token usage、事件延迟和详情面板运行时统计，调试输出沿用 `ACTL_TRACE` 的 stderr/文件旁路。

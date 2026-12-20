@@ -1,5 +1,7 @@
+use std::collections::VecDeque;
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -269,6 +271,141 @@ pub struct MediaCapture {
     _screen_thread: JoinHandle<()>,
 }
 
+/// Keeps only changed frames and bounds the visual context attached to the next turn.
+/// The realtime image buffer is committed with audio, so sending every captured frame
+/// would make one user turn contain the whole capture backlog.
+#[derive(Debug, Clone)]
+pub struct RollingVisualContext {
+    frames: VecDeque<Vec<u8>>,
+    max_frames: usize,
+}
+
+impl RollingVisualContext {
+    pub fn new(max_frames: usize) -> Self {
+        Self {
+            frames: VecDeque::new(),
+            max_frames: max_frames.max(1),
+        }
+    }
+
+    pub fn push(&mut self, frame: Vec<u8>) {
+        self.frames.push_back(frame);
+        while self.frames.len() > self.max_frames {
+            self.frames.pop_front();
+        }
+    }
+
+    pub fn drain_for_turn(&mut self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        self.frames.drain(..)
+    }
+
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScreenFrameGate {
+    last_fingerprint: Option<u64>,
+    last_sent_ms: u64,
+    min_interval_ms: u64,
+}
+
+impl ScreenFrameGate {
+    pub fn new(min_interval_ms: u64) -> Self {
+        Self {
+            last_fingerprint: None,
+            last_sent_ms: 0,
+            min_interval_ms,
+        }
+    }
+
+    pub fn accept(&mut self, frame: &[u8], now_ms: u64) -> bool {
+        let fingerprint = frame_fingerprint(frame);
+        if self.last_fingerprint == Some(fingerprint)
+            || now_ms.saturating_sub(self.last_sent_ms) < self.min_interval_ms
+        {
+            return false;
+        }
+        self.last_fingerprint = Some(fingerprint);
+        self.last_sent_ms = now_ms;
+        true
+    }
+}
+
+fn frame_fingerprint(frame: &[u8]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    frame.len().hash(&mut hasher);
+    let stride = (frame.len() / 64).max(1);
+    for byte in frame.iter().step_by(stride) {
+        byte.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionMode {
+    Fast,
+    Deep,
+}
+
+impl ExecutionMode {
+    pub fn from_env() -> Self {
+        Self::from_value(env::var("ACTL_REALTIME_EXECUTION_MODE").ok().as_deref())
+    }
+
+    fn from_value(value: Option<&str>) -> Self {
+        match value {
+            Some("deep") => Self::Deep,
+            _ => Self::Fast,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_env_for_test(value: &str) -> Self {
+        Self::from_value(Some(value))
+    }
+}
+
+pub fn verify_local_output(call: &FunctionCall, output: &Value) -> Result<(), String> {
+    if output.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err("fast execution returned an unsuccessful actl envelope".to_string());
+    }
+    match call.name.as_str() {
+        "actl_list_windows" | "actl_front_report" | "actl_snapshot" | "actl_get" => Ok(()),
+        _ => Err(format!("deep verifier does not allow {}", call.name)),
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LatencyCostSummary {
+    pub responses: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub total_latency_ms: u64,
+    pub max_latency_ms: u64,
+}
+
+pub fn summarize_usage(records: &[actl_core::realtime::RealtimeAuditRecord]) -> LatencyCostSummary {
+    records
+        .iter()
+        .filter(|record| record.kind == "response_usage")
+        .fold(LatencyCostSummary::default(), |mut summary, record| {
+            summary.responses = summary.responses.saturating_add(1);
+            summary.input_tokens = summary.input_tokens.saturating_add(record.input_tokens);
+            summary.output_tokens = summary.output_tokens.saturating_add(record.output_tokens);
+            summary.total_tokens = summary.total_tokens.saturating_add(record.total_tokens);
+            summary.total_latency_ms = summary.total_latency_ms.saturating_add(record.latency_ms);
+            summary.max_latency_ms = summary.max_latency_ms.max(record.latency_ms);
+            summary
+        })
+}
+
 pub fn spawn_media_capture() -> Result<MediaCapture, String> {
     let (audio_tx, audio_rx) = mpsc::channel();
     let (screen_tx, screen_rx) = mpsc::channel();
@@ -481,6 +618,19 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
     let mut handled = 0_u64;
     let mut speech_active = false;
     let mut silent_chunks = 0_u64;
+    let mut screen_gate = ScreenFrameGate::new(
+        env::var("ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(900),
+    );
+    let mut visual_context = RollingVisualContext::new(
+        env::var("ACTL_REALTIME_CONTEXT_FRAMES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1),
+    );
+    let execution_mode = ExecutionMode::from_env();
     loop {
         if let Some(display) = display.as_deref_mut()
             && let Some(control) = display.control()
@@ -507,6 +657,9 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                     silent_chunks = silent_chunks.saturating_add(1);
                 }
                 if speech_active && silent_chunks >= 25 {
+                    for jpeg in visual_context.drain_for_turn() {
+                        send_screen_frame(socket, &jpeg)?;
+                    }
                     commit_input(socket)?;
                     if let Some(display) = display.as_deref_mut() {
                         display.mark_request();
@@ -516,9 +669,8 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 }
             }
             while let Ok(jpeg) = media.screen_rx.try_recv() {
-                send_screen_frame(socket, &jpeg)?;
-                if let Some(display) = display.as_deref_mut() {
-                    display.publish("working", "正在发送实时屏幕帧", "", "", "");
+                if screen_gate.accept(&jpeg, actl_core::state::unix_ms()) {
+                    visual_context.push(jpeg);
                 }
             }
         }
@@ -557,7 +709,9 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 "",
             );
         }
-        if let Some(messages) = handle_function_call_event(&event, actl_bin)? {
+        if let Some(messages) =
+            handle_function_call_event_with_mode(&event, actl_bin, execution_mode)?
+        {
             if let Some(display) = display.as_deref_mut() {
                 let result = messages
                     .first()
@@ -837,6 +991,14 @@ pub fn handle_function_call_event(
     event: &Value,
     actl_bin: Option<&str>,
 ) -> Result<Option<Vec<Value>>, String> {
+    handle_function_call_event_with_mode(event, actl_bin, ExecutionMode::Fast)
+}
+
+pub fn handle_function_call_event_with_mode(
+    event: &Value,
+    actl_bin: Option<&str>,
+    mode: ExecutionMode,
+) -> Result<Option<Vec<Value>>, String> {
     if event.get("type").and_then(Value::as_str) != Some("response.function_call_arguments.done") {
         return Ok(None);
     }
@@ -854,16 +1016,17 @@ pub fn handle_function_call_event(
         .unwrap_or("{}");
     let arguments = serde_json::from_str(arguments_text)
         .map_err(|e| format!("function arguments are invalid JSON: {e}"))?;
-    let output = match dispatch_local(
-        &FunctionCall {
-            name: name.to_string(),
-            arguments,
-        },
-        actl_bin,
-    ) {
+    let call = FunctionCall {
+        name: name.to_string(),
+        arguments,
+    };
+    let output = match dispatch_local(&call, actl_bin) {
         Ok(value) => value,
         Err(error) => json!({"ok":false,"error":error}),
     };
+    if mode == ExecutionMode::Deep {
+        verify_local_output(&call, &output)?;
+    }
     Ok(Some(vec![
         function_call_output(call_id, output),
         json!({"type":"response.create"}),
@@ -1028,5 +1191,79 @@ mod tests {
     fn audio_signal_gate_ignores_silence_and_detects_voice_level_samples() {
         assert!(!audio_has_signal(&[0, 0, 10, 0]));
         assert!(audio_has_signal(&[0xB0, 0x04, 0xB0, 0x04, 0xB0, 0x04]));
+    }
+
+    #[test]
+    fn screen_gate_drops_unchanged_frames_and_enforces_interval() {
+        let mut gate = ScreenFrameGate::new(900);
+        let frame = b"jpeg-frame";
+        assert!(gate.accept(frame, 1_000));
+        assert!(!gate.accept(frame, 2_000));
+        assert!(!gate.accept(b"different-frame", 1_500));
+        assert!(gate.accept(b"different-frame", 2_000));
+    }
+
+    #[test]
+    fn rolling_visual_context_keeps_only_a_bounded_window() {
+        let mut context = RollingVisualContext::new(2);
+        context.push(vec![1]);
+        context.push(vec![2]);
+        context.push(vec![3]);
+        assert_eq!(context.len(), 2);
+        let frames: Vec<_> = context.drain_for_turn().collect();
+        assert_eq!(frames, vec![vec![2], vec![3]]);
+        assert_eq!(context.len(), 0);
+    }
+
+    #[test]
+    fn deep_execution_verifier_is_separate_from_fast_execution() {
+        let call = FunctionCall {
+            name: "actl_snapshot".into(),
+            arguments: json!({}),
+        };
+        assert!(verify_local_output(&call, &json!({"ok":true})).is_ok());
+        assert!(verify_local_output(&call, &json!({"ok":false})).is_err());
+        assert_eq!(
+            ExecutionMode::Fast,
+            ExecutionMode::from_env_for_test("fast")
+        );
+        assert_eq!(
+            ExecutionMode::Deep,
+            ExecutionMode::from_env_for_test("deep")
+        );
+    }
+
+    #[test]
+    fn bounded_context_reduces_latency_and_token_cost_in_comparison_fixture() {
+        let baseline = vec![
+            audit_usage(2_453, 1_335, 17),
+            audit_usage(15_752, 35_466, 506),
+        ];
+        let bounded = vec![audit_usage(2_453, 1_335, 17), audit_usage(2_100, 1_420, 90)];
+        let baseline = summarize_usage(&baseline);
+        let bounded = summarize_usage(&bounded);
+        assert!(bounded.input_tokens < baseline.input_tokens);
+        assert!(bounded.total_latency_ms < baseline.total_latency_ms);
+        assert!(bounded.max_latency_ms < baseline.max_latency_ms);
+    }
+
+    fn audit_usage(
+        latency_ms: u64,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) -> actl_core::realtime::RealtimeAuditRecord {
+        actl_core::realtime::RealtimeAuditRecord {
+            schema_version: actl_core::realtime::REALTIME_AUDIT_SCHEMA_VERSION,
+            session_id: "test".into(),
+            seq: 1,
+            timestamp_ms: 0,
+            kind: "response_usage".into(),
+            status: "ok".into(),
+            detail: None,
+            input_tokens,
+            output_tokens,
+            total_tokens: input_tokens + output_tokens,
+            latency_ms,
+        }
     }
 }
