@@ -86,7 +86,7 @@ verify
 `ACTL_OMNI_REALTIME_MODEL` 覆盖。握手后先等待 `session.created`，再发送
 `session.update`，只有收到 `session.updated` 才视为会话建立成功。
 
-本地 function call 目前只开放三个只读工具：`actl_snapshot`、
+本地 function call 目前只开放四个只读工具：`actl_list_windows`、`actl_snapshot`、
 `actl_front_report` 和 `actl_get`。`response.function_call_arguments.done`
 由本机解析并派发到 `actl` 子进程，结果通过 `function_call_output` 回传，
 随后发送 `response.create`。未知工具和参数错误在本机拒绝，不经过 shell，

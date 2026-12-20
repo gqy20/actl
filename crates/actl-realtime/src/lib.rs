@@ -9,8 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use actl_flow::realtime_prompt::RealtimePrompt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tungstenite::client::IntoClientRequest;
-use tungstenite::{Message, WebSocket, connect, stream::MaybeTlsStream};
+use tungstenite::client::{IntoClientRequest, connect_with_config};
+use tungstenite::protocol::WebSocketConfig;
+use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
 pub const DEFAULT_MODEL: &str = "qwen3.8-omni-flash-realtime";
 pub const DEFAULT_URL: &str =
@@ -88,7 +89,11 @@ impl RealtimeDisplayPublisher {
         if let Err(error) = self.paths.write_realtime(&self.state) {
             eprintln!("[actl-realtime] realtime display state unavailable: {error}");
         }
-        self.audit(status, "display", Some(stage), AuditMetrics::default());
+        let detail = format!(
+            "stage={stage};function_call={function_call};actl_result={}",
+            summarize_actl_result(actl_result)
+        );
+        self.audit(status, "display", Some(&detail), AuditMetrics::default());
     }
 
     fn audit(&mut self, status: &str, kind: &str, detail: Option<&str>, metrics: AuditMetrics) {
@@ -166,6 +171,28 @@ impl RealtimeDisplayPublisher {
     fn control(&self) -> Option<actl_core::realtime::RealtimeControl> {
         self.paths.take_realtime_control(&self.state.session_id)
     }
+}
+
+fn summarize_actl_result(value: &str) -> String {
+    if value.is_empty() {
+        return "none".to_string();
+    }
+    let Ok(json) = serde_json::from_str::<Value>(value) else {
+        return "invalid_json".to_string();
+    };
+    if json.get("ok").and_then(Value::as_bool) == Some(true) {
+        let command = json
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or("actl");
+        return format!("ok:{command}");
+    }
+    let code = json
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or("ACTL_FAILED");
+    format!("error:{code}")
 }
 
 impl RealtimeConfig {
@@ -386,8 +413,11 @@ pub fn connect_qwen(
             .parse()
             .map_err(|_| "invalid API key header".to_string())?,
     );
-    let (mut socket, _) =
-        connect(request).map_err(|e| format!("realtime websocket handshake failed: {e}"))?;
+    let mut websocket_config = WebSocketConfig::default();
+    websocket_config.max_message_size = Some(16 * 1024 * 1024);
+    websocket_config.max_frame_size = Some(4 * 1024 * 1024);
+    let (mut socket, _) = connect_with_config(request, Some(websocket_config), 3)
+        .map_err(|e| format!("realtime websocket handshake failed: {e}"))?;
     let created = read_json(&mut socket)?;
     if created.get("type").and_then(Value::as_str) == Some("error") {
         return Err(format!("realtime server error: {}", created));
@@ -464,7 +494,14 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
         }
         let event = match read_json(&mut *socket) {
             Ok(event) => event,
-            Err(error) if error.contains("timed out") || error.contains("would block") => continue,
+            Err(error)
+                if error.contains("timed out")
+                    || error.contains("would block")
+                    || error.contains("10060")
+                    || error.contains("超时") =>
+            {
+                continue;
+            }
             Err(error) => return Err(error),
         };
         if let Some(display) = display.as_deref_mut() {
@@ -563,6 +600,29 @@ pub fn input_commit_event() -> Value {
     json!({"event_id": event_id("commit"), "type":"input_audio_buffer.commit"})
 }
 
+pub fn text_input_events(text: &str) -> [Value; 2] {
+    [
+        json!({
+            "event_id": event_id("text"),
+            "type": "conversation.item.create",
+            "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+        }),
+        json!({"event_id": event_id("response"), "type": "response.create"}),
+    ]
+}
+
+pub fn send_text<S: Read + Write>(socket: &mut WebSocket<S>, text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("text input must not be empty".to_string());
+    }
+    for event in text_input_events(text) {
+        socket
+            .send(Message::Text(event.to_string().into()))
+            .map_err(|e| format!("text input send failed: {e}"))?;
+    }
+    Ok(())
+}
+
 pub fn send_audio<S: Read + Write>(socket: &mut WebSocket<S>, pcm: &[u8]) -> Result<(), String> {
     socket
         .send(Message::Text(audio_append_event(pcm).to_string().into()))
@@ -641,6 +701,11 @@ pub fn session_update(config: &RealtimeConfig, prompt: &RealtimePrompt) -> Resul
 
 pub fn local_tools() -> Vec<Value> {
     [
+        (
+            "actl_list_windows",
+            "List local windows and monitor topology",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
         ("actl_snapshot", "Read a fresh local desktop snapshot", json!({"type":"object","properties":{},"additionalProperties":false})),
         ("actl_front_report", "Read the local foreground window and modal state", json!({"type":"object","properties":{},"additionalProperties":false})),
         ("actl_get", "Read a property from a previously observed local element", json!({"type":"object","properties":{"ref":{"type":"string"},"property":{"type":"string"}},"required":["ref","property"],"additionalProperties":false})),
@@ -656,6 +721,7 @@ pub struct FunctionCall {
 
 pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Value, String> {
     let args = match call.name.as_str() {
+        "actl_list_windows" if call.arguments == json!({}) => vec!["list-windows".to_string()],
         "actl_snapshot" if call.arguments == json!({}) => vec!["snapshot".to_string()],
         "actl_front_report" if call.arguments == json!({}) => vec!["front-report".to_string()],
         "actl_get" => {
@@ -783,7 +849,7 @@ mod tests {
         let event = session_update(&config, &prompt).expect("session event");
         assert_eq!(event["type"], "session.update");
         assert_eq!(event["session"]["model"], DEFAULT_MODEL);
-        assert_eq!(event["session"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(event["session"]["tools"].as_array().unwrap().len(), 4);
     }
 
     #[test]
@@ -901,5 +967,13 @@ mod tests {
 "#;
         assert_eq!(parse_audio_device(listing).as_deref(), Some("麦克风阵列"));
         assert_eq!(parse_audio_device("[dshow] \"Camera\" (video)"), None);
+    }
+
+    #[test]
+    fn text_input_emits_user_message_and_response_request() {
+        let events = text_input_events("读取前台窗口");
+        assert_eq!(events[0]["type"], "conversation.item.create");
+        assert_eq!(events[0]["item"]["content"][0]["text"], "读取前台窗口");
+        assert_eq!(events[1]["type"], "response.create");
     }
 }
