@@ -328,6 +328,11 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     if !realtime.actl_result.is_empty() {
         body.push_str(&format!("\nactl 结果：{}", realtime.actl_result));
     }
+    let usage = format!(
+        "token 输入 {} / 输出 {} / 总计 {} · 已运行 {}ms",
+        realtime.input_tokens, realtime.output_tokens, realtime.total_tokens, realtime.elapsed_ms
+    );
+    body.push_str(&format!("\n{}", usage));
     let records = if realtime.function_call.is_empty() {
         "暂无 function call".to_string()
     } else {
@@ -341,8 +346,8 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     set_text(hwnd, 100, &body);
     set_text(hwnd, 106, &records);
     let diagnostic = format!(
-        "session_id：{}\r\nseq：{}\r\nstatus：{}",
-        realtime.session_id, realtime.seq, realtime.status
+        "session_id：{}\r\nseq：{}\r\nstatus：{}\r\n{}",
+        realtime.session_id, realtime.seq, realtime.status, usage
     );
     set_text(hwnd, 107, &diagnostic);
     set_text(hwnd, 101, &realtime.feedback);

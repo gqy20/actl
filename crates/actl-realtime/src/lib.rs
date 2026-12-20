@@ -1,7 +1,9 @@
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use actl_flow::realtime_prompt::RealtimePrompt;
@@ -25,10 +27,21 @@ pub struct RealtimeConfig {
 pub struct RealtimeDisplayPublisher {
     paths: actl_core::state::SignalPaths,
     state: actl_core::realtime::RealtimeDisplayState,
+    started_ms: u64,
+    audit_seq: u64,
+}
+
+#[derive(Default)]
+struct AuditMetrics {
+    input_tokens: u64,
+    output_tokens: u64,
+    total_tokens: u64,
+    latency_ms: u64,
 }
 
 impl RealtimeDisplayPublisher {
     fn new(title: &str) -> Self {
+        let started_ms = actl_core::state::unix_ms();
         Self {
             paths: actl_core::state::SignalPaths::default(),
             state: actl_core::realtime::RealtimeDisplayState {
@@ -42,7 +55,13 @@ impl RealtimeDisplayPublisher {
                 feedback: String::new(),
                 seq: 0,
                 updated_ms: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                elapsed_ms: 0,
             },
+            started_ms,
+            audit_seq: 0,
         }
     }
 
@@ -65,9 +84,83 @@ impl RealtimeDisplayPublisher {
         self.state.feedback = feedback.to_string();
         self.state.seq = self.state.seq.saturating_add(1);
         self.state.updated_ms = actl_core::state::unix_ms();
+        self.state.elapsed_ms = self.state.updated_ms.saturating_sub(self.started_ms);
         if let Err(error) = self.paths.write_realtime(&self.state) {
             eprintln!("[actl-realtime] realtime display state unavailable: {error}");
         }
+        self.audit(status, "display", Some(stage), AuditMetrics::default());
+    }
+
+    fn audit(&mut self, status: &str, kind: &str, detail: Option<&str>, metrics: AuditMetrics) {
+        self.audit_seq = self.audit_seq.saturating_add(1);
+        let record = actl_core::realtime::RealtimeAuditRecord {
+            schema_version: actl_core::realtime::REALTIME_AUDIT_SCHEMA_VERSION,
+            session_id: self.state.session_id.clone(),
+            seq: self.audit_seq,
+            timestamp_ms: self.state.updated_ms,
+            kind: kind.to_string(),
+            status: status.to_string(),
+            detail: detail.map(str::to_string),
+            input_tokens: metrics.input_tokens,
+            output_tokens: metrics.output_tokens,
+            total_tokens: metrics.total_tokens,
+            latency_ms: metrics.latency_ms,
+        };
+        if let Err(error) = self.paths.append_realtime_audit(&record) {
+            eprintln!("[actl-realtime] realtime audit unavailable: {error}");
+        }
+        actl_core::trace::detail(
+            "realtime.event",
+            &serde_json::json!({"seq": record.seq, "kind": record.kind, "status": record.status, "latency_ms": record.latency_ms, "input_tokens": record.input_tokens, "output_tokens": record.output_tokens, "total_tokens": record.total_tokens}),
+        );
+    }
+
+    fn publish_usage(&mut self, usage: &Value) {
+        let input = usage
+            .get("input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let output = usage
+            .get("output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total = usage
+            .get("total_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(input.saturating_add(output));
+        self.state.input_tokens = input;
+        self.state.output_tokens = output;
+        self.state.total_tokens = total;
+        self.state.seq = self.state.seq.saturating_add(1);
+        self.state.updated_ms = actl_core::state::unix_ms();
+        self.state.elapsed_ms = self.state.updated_ms.saturating_sub(self.started_ms);
+        if let Err(error) = self.paths.write_realtime(&self.state) {
+            eprintln!("[actl-realtime] realtime usage state unavailable: {error}");
+        }
+        self.audit(
+            "ok",
+            "response_usage",
+            None,
+            AuditMetrics {
+                input_tokens: input,
+                output_tokens: output,
+                total_tokens: total,
+                latency_ms: self.state.elapsed_ms,
+            },
+        );
+    }
+
+    fn publish_event(&mut self, event: &Value) {
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        self.audit(
+            "received",
+            "model_event",
+            Some(kind),
+            AuditMetrics::default(),
+        );
     }
 
     fn control(&self) -> Option<actl_core::realtime::RealtimeControl> {
@@ -121,6 +214,139 @@ fn dotenv_value(key: &str) -> Option<String> {
 }
 
 pub type QwenSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
+
+/// Optional real Windows media adapters. They use ffmpeg's DirectShow and GDI
+/// inputs so the realtime runtime stays synchronous and does not add a capture
+/// framework to the core workspace.
+pub struct MediaCapture {
+    audio_rx: Receiver<Vec<u8>>,
+    screen_rx: Receiver<Vec<u8>>,
+    _audio_thread: JoinHandle<()>,
+    _screen_thread: JoinHandle<()>,
+}
+
+pub fn spawn_media_capture() -> Result<MediaCapture, String> {
+    let (audio_tx, audio_rx) = mpsc::channel();
+    let (screen_tx, screen_rx) = mpsc::channel();
+    let audio_thread = thread::Builder::new()
+        .name("actl-realtime-audio".into())
+        .spawn(move || {
+            let device = std::env::var("ACTL_REALTIME_AUDIO_DEVICE")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .or_else(discover_audio_device)
+                .unwrap_or_else(|| "default".to_string());
+            let child = Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "dshow",
+                    "-i",
+                    &format!("audio={device}"),
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-f",
+                    "s16le",
+                    "pipe:1",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+            let Ok(mut child) = child else { return };
+            let Some(mut stdout) = child.stdout.take() else {
+                return;
+            };
+            let mut chunk = vec![0_u8; 640];
+            loop {
+                if stdout.read_exact(&mut chunk).is_err() || audio_tx.send(chunk.clone()).is_err() {
+                    break;
+                }
+            }
+            let _ = child.kill();
+        })
+        .map_err(|error| format!("audio capture thread failed: {error}"))?;
+    let screen_thread = thread::Builder::new()
+        .name("actl-realtime-screen".into())
+        .spawn(move || {
+            loop {
+                let started = std::time::Instant::now();
+                let output = Command::new("ffmpeg")
+                    .args([
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "gdigrab",
+                        "-framerate",
+                        "1",
+                        "-i",
+                        "desktop",
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "mjpeg",
+                        "-q:v",
+                        "6",
+                        "pipe:1",
+                    ])
+                    .stderr(Stdio::null())
+                    .output();
+                if let Ok(output) = output
+                    && output.status.success()
+                    && image_append_event(&output.stdout).is_ok()
+                    && screen_tx.send(output.stdout).is_err()
+                {
+                    break;
+                }
+                let elapsed = started.elapsed();
+                if elapsed < std::time::Duration::from_millis(1000) {
+                    thread::sleep(std::time::Duration::from_millis(1000) - elapsed);
+                }
+            }
+        })
+        .map_err(|error| format!("screen capture thread failed: {error}"))?;
+    Ok(MediaCapture {
+        audio_rx,
+        screen_rx,
+        _audio_thread: audio_thread,
+        _screen_thread: screen_thread,
+    })
+}
+
+fn discover_audio_device() -> Option<String> {
+    let output = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-list_devices",
+            "true",
+            "-f",
+            "dshow",
+            "-i",
+            "dummy",
+        ])
+        .output()
+        .ok()?;
+    parse_audio_device(&String::from_utf8_lossy(&output.stderr))
+}
+
+fn parse_audio_device(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let marker = " (audio)";
+        let end = line.find(marker)?;
+        let prefix = &line[..end];
+        let start = prefix.find('"')?;
+        let quoted = &prefix[start + 1..];
+        let name_end = quoted.find('"')?;
+        let name = &quoted[..name_end];
+        (!name.trim().is_empty()).then(|| name.to_string())
+    })
+}
 
 pub fn set_read_timeout(
     socket: &mut QwenSocket,
@@ -190,9 +416,19 @@ pub fn serve_function_calls<S: Read + Write>(
 pub fn serve_function_calls_with_display<S: Read + Write>(
     socket: &mut WebSocket<S>,
     actl_bin: Option<&str>,
+    display: Option<&mut RealtimeDisplayPublisher>,
+) -> Result<u64, String> {
+    serve_function_calls_with_display_and_media(socket, actl_bin, display, None)
+}
+
+pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    actl_bin: Option<&str>,
     mut display: Option<&mut RealtimeDisplayPublisher>,
+    mut media: Option<&mut MediaCapture>,
 ) -> Result<u64, String> {
     let mut handled = 0_u64;
+    let mut audio_chunks = 0_u64;
     loop {
         if let Some(display) = display.as_deref_mut()
             && let Some(control) = display.control()
@@ -209,11 +445,36 @@ pub fn serve_function_calls_with_display<S: Read + Write>(
                 _ => {}
             }
         }
+        if let Some(media) = media.as_deref_mut() {
+            while let Ok(pcm) = media.audio_rx.try_recv() {
+                send_audio(socket, &pcm)?;
+                audio_chunks = audio_chunks.saturating_add(1);
+                if audio_chunks >= 50 {
+                    commit_input(socket)?;
+                    audio_chunks = 0;
+                }
+            }
+            while let Ok(jpeg) = media.screen_rx.try_recv() {
+                send_screen_frame(socket, &jpeg)?;
+                commit_input(socket)?;
+                if let Some(display) = display.as_deref_mut() {
+                    display.publish("working", "正在发送实时屏幕帧", "", "", "");
+                }
+            }
+        }
         let event = match read_json(&mut *socket) {
             Ok(event) => event,
             Err(error) if error.contains("timed out") || error.contains("would block") => continue,
             Err(error) => return Err(error),
         };
+        if let Some(display) = display.as_deref_mut() {
+            display.publish_event(&event);
+            if event.get("type").and_then(Value::as_str) == Some("response.done")
+                && let Some(usage) = event.get("response").and_then(|value| value.get("usage"))
+            {
+                display.publish_usage(usage);
+            }
+        }
         if let Some(display) = display.as_deref_mut()
             && event.get("type").and_then(Value::as_str)
                 == Some("response.function_call_arguments.done")
@@ -630,5 +891,15 @@ mod tests {
         assert!(image_append_event(b"png").is_err());
         assert!(image_append_event(&vec![0xff; 190 * 1024 + 1]).is_err());
         assert_eq!(input_commit_event()["type"], "input_audio_buffer.commit");
+    }
+
+    #[test]
+    fn audio_device_parser_selects_only_audio_sources() {
+        let listing = r#"
+[dshow] "Camera" (video)
+[dshow] "麦克风阵列" (audio)
+"#;
+        assert_eq!(parse_audio_device(listing).as_deref(), Some("麦克风阵列"));
+        assert_eq!(parse_audio_device("[dshow] \"Camera\" (video)"), None);
     }
 }

@@ -124,3 +124,18 @@ Realtime 不另起显示进程，复用 `actl-signal` 的悬浮状态条和可�
 的 `realtime-control.json`。运行时只接受当前会话的控制，旧会话的控制文件不会生效。
 停止同时复用现有停止代次，防止旧动作恢复。
 
+## 10. 真实媒体采集与会话审计
+
+启用真实媒体采集时运行 `actl-realtime --capture-media`。运行时通过本机
+`ffmpeg` 的 DirectShow 音频输入和 GDI 桌面输入采集 16 kHz 单声道 PCM 与
+每秒一帧的 JPEG。音频设备可用 `ACTL_REALTIME_AUDIO_DEVICE` 指定，未指定时
+从 DirectShow 设备清单选择第一个音频设备。该开关需要用户显式启动，避免
+后台进程意外打开麦克风或持续读取桌面。采集失败会停止该媒体源，不伪造成功状态。
+
+每个会话还会写入 `realtime-events.jsonl`。记录包含会话 ID、递增序号、毫秒
+时间戳、事件类别、状态、延迟和模型返回的 input/output/total token。日志只保留
+脱敏摘要，原始音频、截图、密钥、完整提示词和完整模型输出不落盘。
+`ACTL_TRACE=1` 或 `ACTL_TRACE_FILE` 会额外输出 realtime 事件调试打点，仍只走
+stderr 或指定文件，不污染 actl stdout JSON envelope。详情面板同时显示 token
+用量和会话运行时长。
+

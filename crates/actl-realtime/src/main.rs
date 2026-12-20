@@ -1,5 +1,6 @@
 use actl_realtime::{
-    RealtimeConfig, connect_qwen, serve_function_calls_with_display, set_read_timeout,
+    RealtimeConfig, connect_qwen, serve_function_calls_with_display_and_media, set_read_timeout,
+    spawn_media_capture,
 };
 use serde_json::json;
 
@@ -29,10 +30,17 @@ fn run() -> Result<serde_json::Value, String> {
     if std::env::args().any(|arg| arg == "--connect-only") {
         return Ok(base);
     }
-    let handled = serve_function_calls_with_display(
+    let capture_enabled = std::env::args().any(|arg| arg == "--capture-media");
+    let mut media = if capture_enabled {
+        Some(spawn_media_capture()?)
+    } else {
+        None
+    };
+    let handled = serve_function_calls_with_display_and_media(
         &mut socket,
         std::env::var("ACTL_BIN").ok().as_deref(),
         Some(&mut display),
+        media.as_mut(),
     )?;
     Ok(
         json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null),"function_calls_handled":handled}),

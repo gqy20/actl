@@ -59,7 +59,7 @@ pub fn stage(stage: &str, started: Instant) {
 }
 
 /// Content-minimal aggregate diagnostics; shares stderr/file routing with timings.
-pub(crate) fn detail(stage: &str, data: &serde_json::Value) {
+pub fn detail(stage: &str, data: &serde_json::Value) {
     if enabled() {
         emit(&format!("[actl-trace] {stage} {data}"));
     }

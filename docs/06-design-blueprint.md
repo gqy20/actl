@@ -1378,7 +1378,7 @@ Realtime Agent Session 是本机长连接桌面协作运行时，主循环是“
 
 第一阶段只开放 `snapshot`、`find`、`screenshot`、`get`、`front-report`、`click`、`type`、`verify` 的 function call。模型不能调用 shell、任意文件系统操作、任意坐标注入或绕过 UIA/授权护栏的内部函数。提示词使用版本化 YAML，运行记录模型和提示词内容摘要，密钥只从独立环境变量读取。实现契约见 [86](86-realtime-agent-session.md)。
 
-Realtime 的用户可见快照写入信号目录 `realtime.json`，由现有 `actl-signal` 状态条和详情面板拉取。快照只包含会话状态、当前阶段、function call 名称、actl 结果摘要和反馈文案。暂停、接管、继续和停止写入带 `session_id` 的 `realtime-control.json`，运行时只接受当前会话控制；停止同时推进现有停止代次。
+Realtime 的用户可见快照写入信号目录 `realtime.json`，由现有 `actl-signal` 状态条和详情面板拉取。快照只包含会话状态、当前阶段、function call 名称、actl 结果摘要、反馈文案、token usage 和运行时长。暂停、接管、继续和停止写入带 `session_id` 的 `realtime-control.json`，运行时只接受当前会话控制；停止同时推进现有停止代次。显式使用 `actl-realtime --capture-media` 时，运行时通过 ffmpeg DirectShow/GDI 采集麦克风 PCM 和桌面 JPEG，并按节流周期提交到同一会话。每个会话的脱敏事件记录写入 `realtime-events.jsonl`，包含时间戳、序号、事件类别、延迟和 token usage，原始媒体、密钥和完整提示词不落盘。
 
 ## 7.9 探索模式与决策卡
 

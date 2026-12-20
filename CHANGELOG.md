@@ -14,6 +14,8 @@
 
 ### Added
 
+- **Realtime 真实媒体采集与会话审计**：新增显式 `--capture-media` 入口，通过 ffmpeg DirectShow/GDI 采集麦克风 PCM 和桌面 JPEG，按 20ms 音频块与每秒屏幕帧节流提交；新增脱敏 `realtime-events.jsonl` 审计、token usage、事件延迟和详情面板运行时统计，调试输出沿用 `ACTL_TRACE` 的 stderr/文件旁路。
+
 - **Realtime 前端状态条与详情面板接入**：复用 `actl-signal` 展示 Realtime 会话阶段、function call 和 actl 结果摘要，增加暂停、接管桌面、继续会话和停止控制，并以带 session ID 的控制文件防止旧会话误操作。
 
 - **Realtime Agent Session 第三阶段媒体输入与闭环测试**：新增 PCM 音频、JPEG 屏幕帧和手动提交事件，加入格式与大小护栏；本地 WebSocket 夹具验证模型只读 function call 经 actl 执行后回传结果并触发继续响应。

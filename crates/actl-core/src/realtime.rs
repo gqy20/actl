@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub const REALTIME_EVENT_SCHEMA_VERSION: u32 = 1;
 pub const REALTIME_DISPLAY_SCHEMA_VERSION: u32 = 1;
+pub const REALTIME_AUDIT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +67,36 @@ pub struct RealtimeDisplayState {
     pub feedback: String,
     pub seq: u64,
     pub updated_ms: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+/// Redacted session audit record. Raw media and prompts are intentionally excluded.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealtimeAuditRecord {
+    pub schema_version: u32,
+    pub session_id: String,
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub kind: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub latency_ms: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -84,6 +115,21 @@ impl SignalPaths {
 
     pub fn realtime_control_file(&self) -> std::path::PathBuf {
         self.dir.join("realtime-control.json")
+    }
+
+    pub fn realtime_audit_file(&self) -> std::path::PathBuf {
+        self.dir.join("realtime-events.jsonl")
+    }
+
+    pub fn append_realtime_audit(&self, record: &RealtimeAuditRecord) -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.dir)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.realtime_audit_file())?;
+        serde_json::to_writer(&mut file, record)?;
+        file.write_all(b"\n")
     }
 
     pub fn read_realtime(&self) -> Option<RealtimeDisplayState> {
@@ -307,6 +353,10 @@ mod tests {
             feedback: String::new(),
             seq: 1,
             updated_ms: unix_ms(),
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            elapsed_ms: 0,
         };
         paths
             .write_realtime(&state)
