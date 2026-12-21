@@ -1,6 +1,5 @@
 import './styles.css';
 import { parseSnapshot, summaryLines, type Snapshot } from './model.ts';
-import { disclosureMotion } from './disclosure.ts';
 
 interface NativeBridge {
   postMessage(message: { version: 1; kind: 'ready' | 'height'; height?: number }): void;
@@ -27,19 +26,30 @@ function emitHeight(height: number): void {
     bridge?.postMessage({ version: 1, kind: 'height', height });
   }
 }
-const motion = disclosureMotion(content, emitHeight);
 let heightFrame = 0;
 function reportHeight(): void {
-  if (!bridge || heightFrame || motion.isAnimating()) return;
+  if (!bridge || heightFrame) return;
   heightFrame = requestAnimationFrame(() => {
     heightFrame = 0;
-    if (!motion.isAnimating()) emitHeight(Math.ceil(content.getBoundingClientRect().height));
+    emitHeight(Math.ceil(content.getBoundingClientRect().height));
   });
 }
 function setText(id: string, text: string): void {
   const node = element(id);
   if (node.textContent !== text) node.textContent = text;
 }
+let activeTab: 'records' | 'diagnostics' = 'records';
+function selectTab(tab: 'records' | 'diagnostics'): void {
+  activeTab = tab;
+  for (const name of ['records', 'diagnostics'] as const) {
+    const selected = name === tab;
+    element<HTMLButtonElement>(`${name}-tab`).setAttribute('aria-selected', String(selected));
+    element(`${name}-panel`).hidden = !selected;
+  }
+  reportHeight();
+}
+element<HTMLButtonElement>('records-tab').addEventListener('click', () => selectTab('records'));
+element<HTMLButtonElement>('diagnostics-tab').addEventListener('click', () => selectTab('diagnostics'));
 function render(snapshot: Snapshot): void {
   setText('status', snapshot.status);
   element('status').dataset.tone = snapshot.tone;
@@ -74,6 +84,7 @@ function render(snapshot: Snapshot): void {
   primary.disabled = !snapshot.primaryEnabled;
   setText('preview-stop', snapshot.stop);
   setText('preview-shortcut', snapshot.shortcut);
+  selectTab(activeTab);
   reportHeight();
 }
 new ResizeObserver(reportHeight).observe(content);

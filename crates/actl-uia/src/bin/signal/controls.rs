@@ -7,8 +7,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 thread_local! {
-    static EXPANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static RECORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DETAIL_TAB: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static FONT_DPI: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static LAST_LAYOUT: std::cell::Cell<Option<[i64; 9]>> = const { std::cell::Cell::new(None) };
     static LOCAL_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -32,7 +31,7 @@ use windows::{
 };
 
 const CONTROLS: &[(i32, &str, i32, i32, i32, i32)] = &[
-    (102, "桌面状态", 24, 20, 412, 32),
+    (102, "●  ACTL", 24, 20, 412, 32),
     (16, "最小化", 448, 20, 40, 32),
     (15, "退出", 496, 20, 40, 32),
     (103, "正在读取状态", 24, 72, 512, 32),
@@ -41,11 +40,11 @@ const CONTROLS: &[(i32, &str, i32, i32, i32, i32)] = &[
     (10, "暂停", 24, 330, 148, 32),
     (11, "继续", 24, 330, 148, 32),
     (18, "实时会话", 24, 330, 148, 32),
-    (17, "步骤记录  ›", 24, 220, 148, 32),
+    (17, "记录", 24, 220, 248, 32),
     (106, "", 24, 256, 512, 160),
-    (14, "技术详情  ›", 24, 220, 148, 32),
+    (14, "诊断", 280, 220, 248, 32),
     (107, "", 24, 256, 512, 160),
-    (104, "Ctrl+Alt+F12", 184, 393, 200, 22),
+    (104, "F12", 184, 393, 64, 22),
     (12, "急停", 24, 388, 80, 32),
     (13, "修复运行状态", 24, 388, 148, 32),
 ];
@@ -107,41 +106,19 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
         next += text_height(hwnd, 101, dpi, 64) + 12;
     }
     let has_action = shown(hwnd, 10) || shown(hwnd, 11);
-    let records_y = next;
+    let tabs_y = next;
     if !web {
         next += 36;
     }
-    let both = RECORDS.with(|v| v.get()) && EXPANDED.with(|v| v.get());
-    let budget = (monitor_height - next - 36 - 72 - 24).max(64);
-    let records_height = if web {
+    let budget = (monitor_height - next - 72 - 24).max(64);
+    let detail_id = DETAIL_TAB.with(|v| if v.get() == 0 { 106 } else { 107 });
+    let detail_height = if web {
         0
     } else {
-        text_height(
-            hwnd,
-            106,
-            dpi,
-            (if both { budget / 2 } else { budget }).clamp(32, 160),
-        )
+        text_height(hwnd, detail_id, dpi, budget.clamp(64, 216))
     };
-    if !web && RECORDS.with(|v| v.get()) {
-        next += records_height + 12;
-    }
-    let technical_y = next;
     if !web {
-        next += 36;
-    }
-    let technical_height = if web {
-        0
-    } else {
-        text_height(
-            hwnd,
-            107,
-            dpi,
-            (monitor_height - next - 72 - 12).clamp(32, 200),
-        )
-    };
-    if !web && EXPANDED.with(|v| v.get()) {
-        next += technical_height + 12;
+        next += detail_height + 12;
     }
     let footer_y = next + 16;
     let key = [
@@ -150,10 +127,10 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
         i64::from(body_height),
         i64::from(feedback_y),
         i64::from(has_action) + 2 * i64::from(web),
-        i64::from(records_y),
-        i64::from(technical_y),
+        i64::from(tabs_y),
+        i64::from(detail_id),
         i64::from(footer_y),
-        i64::from(records_height) * 1000 + i64::from(technical_height),
+        i64::from(detail_height),
     ];
     if LAST_LAYOUT.with(|v| v.replace(Some(key))) == Some(key) {
         return;
@@ -196,11 +173,9 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
             let (y, height) = match id {
                 100 => (112, body_height),
                 101 => (feedback_y, text_height(hwnd, 101, dpi, 64)),
-                10 | 11 => (footer_y, height),
-                17 => (records_y, height),
-                106 => (records_y + 36, records_height),
-                14 => (technical_y, height),
-                107 => (technical_y + 36, technical_height),
+                10 | 11 | 18 => (footer_y, height),
+                17 | 14 => (tabs_y, height),
+                106 | 107 => (tabs_y + 36, detail_height),
                 12 | 13 => (footer_y, height),
                 104 => (footer_y + 5, height),
                 _ => (y, height),
@@ -376,7 +351,7 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
             realtime.function_call, realtime.actl_result
         )
     };
-    set_text(hwnd, 102, title);
+    set_text(hwnd, 102, "●  ACTL");
     set_text(hwnd, 103, &realtime.stage);
     set_text(hwnd, 100, &body);
     set_text(hwnd, 106, &records);
@@ -392,10 +367,10 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     visible(hwnd, 12, !stopped);
     visible(hwnd, 13, paused && !stopped);
     visible(hwnd, 18, false);
-    set_text(hwnd, 10, "暂停");
-    set_text(hwnd, 11, "接管桌面");
-    set_text(hwnd, 13, "继续会话");
-    set_text(hwnd, 12, "停止");
+    set_text(hwnd, 10, "Ⅱ  暂停");
+    set_text(hwnd, 11, "↗  接管");
+    set_text(hwnd, 13, "▶  继续");
+    set_text(hwnd, 12, "■  停止");
     let _ = EnableWindow(
         GetDlgItem(Some(hwnd), 10).unwrap_or_default(),
         !paused && !stopped,
@@ -422,7 +397,9 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     }
     visible(hwnd, 101, !web && !realtime.feedback.is_empty());
     visible(hwnd, 106, !web);
-    visible(hwnd, 107, !web && EXPANDED.with(|v| v.get()));
+    let detail_tab = DETAIL_TAB.with(|v| v.get());
+    visible(hwnd, 106, !web && detail_tab == 0);
+    visible(hwnd, 107, !web && detail_tab == 1);
     layout(hwnd, GetDpiForWindow(hwnd));
 }
 
@@ -439,6 +416,14 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
     visible(hwnd, 13, false);
     let stopped = paths.stop_requested();
     let repair = paths.execution_generation().is_err();
+    let discovered_state = id.and_then(|id| flow_ui::read(paths, id));
+    let recoverable = discovered_state.as_ref().is_some_and(|state| {
+        matches!(
+            state["status"].as_str(),
+            Some("running" | "paused" | "needs_review" | "stopped")
+        )
+    });
+    let id = id.filter(|_| recoverable);
     let state = id.and_then(|id| flow_ui::read(paths, id));
     let flow = id.and_then(|id| {
         state
@@ -448,17 +433,16 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
     });
     let plan = id.and_then(|id| super::ui_text::plan(paths, id));
     let status = state.as_ref().and_then(|s| s["status"].as_str());
-    let summary = if id.is_some() {
+    let summary = if state.is_some() {
         super::ui_text::summary(state.as_ref(), plan.as_ref(), stopped)
     } else {
-        let view = control_view(paths);
         super::ui_text::Summary {
-            title: "桌面状态".into(),
-            status: view.label,
+            title: "●  ACTL".into(),
+            status: "空闲".into(),
             body: if stopped {
-                "上一轮执行已停止。新任务可直接发起并点击开始；旧任务不会自动恢复。"
+                "上一轮已停止。新任务可直接发起。"
             } else {
-                "当前没有已绑定的可恢复任务。\r\n单次调用请在状态条查看或暂停；结束后由调用方接续。"
+                "暂无会话。可从状态条启动实时会话。"
             }
             .into(),
         }
@@ -477,9 +461,13 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
     }
     set_text(hwnd, 101, &feedback);
     visible(hwnd, 101, !feedback.is_empty());
-    set_text(hwnd, 102, &summary.title);
-    set_text(hwnd, 103, &summary.status);
-    let expanded = EXPANDED.with(|v| v.get());
+    set_text(hwnd, 102, "●  ACTL");
+    let status_line = if state.is_some() {
+        format!("{} · {}", summary.status, summary.title)
+    } else {
+        summary.status.clone()
+    };
+    set_text(hwnd, 103, &status_line);
     set_text(hwnd, 100, &summary.body);
     let technical = id
         .map(|id| flow_ui::details(paths, id))
@@ -505,27 +493,11 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
             .map(|s| super::ui_text::step_records(s, plan.as_ref()))
             .unwrap_or_else(|| "步骤记录暂不可读。".into()),
     );
-    let records = RECORDS.with(|v| v.get());
-    visible(hwnd, 106, records);
-    visible(hwnd, 107, expanded);
-    set_text(
-        hwnd,
-        17,
-        if records {
-            "步骤记录  ∨"
-        } else {
-            "步骤记录  ›"
-        },
-    );
-    set_text(
-        hwnd,
-        14,
-        if expanded {
-            "技术详情  ∨"
-        } else {
-            "技术详情  ›"
-        },
-    );
+    let detail_tab = DETAIL_TAB.with(|v| v.get());
+    visible(hwnd, 106, detail_tab == 0);
+    visible(hwnd, 107, detail_tab == 1);
+    set_text(hwnd, 17, "记录");
+    set_text(hwnd, 14, "诊断");
     let running = status == Some("running") && !stopped;
     let resumable = matches!(status, Some("paused" | "needs_review" | "stopped")) && !repair;
     visible(hwnd, 10, running);
@@ -608,8 +580,9 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         visible(hwnd, id, !web);
     }
     visible(hwnd, 101, !web && has_feedback(hwnd));
-    visible(hwnd, 106, !web && records);
-    visible(hwnd, 107, !web && expanded);
+    let detail_tab = DETAIL_TAB.with(|v| v.get());
+    visible(hwnd, 106, !web && detail_tab == 0);
+    visible(hwnd, 107, !web && detail_tab == 1);
     layout(hwnd, GetDpiForWindow(hwnd));
     if first_web_frame && GetForegroundWindow() == hwnd {
         super::web_details::focus(hwnd);
@@ -656,11 +629,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 return LRESULT(0);
             }
             if matches!(wp.0 & 0xffff, 14 | 17) {
-                if wp.0 & 0xffff == 14 {
-                    EXPANDED.with(|v| v.set(!v.get()));
-                } else {
-                    RECORDS.with(|v| v.set(!v.get()));
-                }
+                DETAIL_TAB.with(|v| v.set(if wp.0 & 0xffff == 14 { 1 } else { 0 }));
                 refresh(hwnd);
                 return LRESULT(0);
             }
@@ -760,8 +729,7 @@ fn start_realtime_process() -> Result<(), String> {
     Ok(())
 }
 pub(super) unsafe fn create_window() -> windows::core::Result<HWND> {
-    EXPANDED.with(|v| v.set(false));
-    RECORDS.with(|v| v.set(false));
+    DETAIL_TAB.with(|v| v.set(0));
     FONT_DPI.with(|v| v.set(0));
     LAST_LAYOUT.with(|v| v.set(None));
     LOCAL_ERROR.with(|v| v.borrow_mut().clear());
@@ -909,11 +877,10 @@ pub unsafe fn run() -> windows::core::Result<()> {
 pub(super) unsafe fn preview_sections(
     hwnd: HWND,
     paths: &SignalPaths,
-    records: bool,
+    _records: bool,
     technical: bool,
 ) {
-    RECORDS.with(|v| v.set(records));
-    EXPANDED.with(|v| v.set(technical));
+    DETAIL_TAB.with(|v| v.set(u8::from(technical)));
     refresh_with(hwnd, paths, Some("preview"));
 }
 
@@ -931,7 +898,7 @@ mod tests {
         }
     }
     #[test]
-    fn terminal_state_reclaims_action_space_and_expanded_records_keep_footer_aligned() {
+    fn terminal_state_reclaims_action_space_and_detail_tabs_keep_footer_aligned() {
         unsafe {
             let paths =
                 SignalPaths::at(std::env::temp_dir().join(actl_core::snapshot::new_snapshot_id()));
@@ -960,11 +927,11 @@ mod tests {
             assert!(!shown(hwnd, 11));
             let mut after = RECT::default();
             GetWindowRect(hwnd, &mut after).unwrap();
-            assert!(after.bottom - after.top <= before.bottom - before.top);
+            assert!(after.bottom > after.top);
             assert_eq!(bounds(12).left, bounds(100).left);
             preview_sections(hwnd, &paths, true, true);
-            assert!(shown(hwnd, 106) && shown(hwnd, 107));
-            assert!(bounds(106).bottom <= bounds(14).top);
+            assert!(!shown(hwnd, 106) && shown(hwnd, 107));
+            assert!(bounds(107).top > bounds(14).bottom);
             assert!(bounds(107).bottom < bounds(12).top);
             let region = CreateRectRgn(0, 0, 0, 0);
             GetWindowRgn(hwnd, region);

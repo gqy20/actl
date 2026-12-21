@@ -10,10 +10,10 @@ use windows::{
     core::{BOOL, PCWSTR, w},
 };
 
-const BACKGROUND: u32 = 0x222426;
-const SURFACE: u32 = 0x2C2F32;
-const TEXT: u32 = 0xECEEEF;
-const MUTED: u32 = 0xB1B8BE;
+const BACKGROUND: u32 = 0xF7F0E4;
+const SURFACE: u32 = 0xEFE4D2;
+const TEXT: u32 = 0x1A2942;
+const MUTED: u32 = 0x6E6B67;
 fn rgb(value: u32) -> COLORREF {
     COLORREF(((value & 255) << 16) | (value & 0xFF00) | (value >> 16))
 }
@@ -231,7 +231,7 @@ pub unsafe fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
                 dc,
                 rgb(match id {
                     101 | 109 => 0xEDB88F,
-                    102 if task_panel => 0xC6CED4,
+                    102 if task_panel => super::frame::status_color(hwnd),
                     103 if task_panel => TEXT,
                     100 | 106 | 107 if task_panel => MUTED,
                     102 | 105 | 110 => MUTED,
@@ -258,31 +258,31 @@ pub unsafe fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             // 透明底 + 1px 边框 + 悬浮微填充;主按钮保留实心(唯一强引导),
             // 色彩收敛;窗口按钮保持纯图形。状态色三元组 = (底, 字, 框)。
             let (bg, fg, border) = if disabled {
-                (BACKGROUND, 0x6A7178, 0x3A3E42)
+                (BACKGROUND, 0xAAA39A, 0xD7CBB9)
             } else if window_button || disclosure {
                 (BACKGROUND, TEXT, BACKGROUND)
             } else if primary {
                 if pressed {
-                    (0x8FB4CC, 0x18242C, 0x8FB4CC)
+                    (0xB94D2B, 0xFFF9EF, 0xB94D2B)
                 } else if hovered {
-                    (0xB7D4E6, 0x18242C, 0xB7D4E6)
+                    (0xE17A4D, 0xFFF9EF, 0xE17A4D)
                 } else {
-                    (0x9EC2D8, 0x18242C, 0x9EC2D8)
+                    (0xD7653A, 0xFFF9EF, 0xD7653A)
                 }
             } else if danger {
                 if pressed {
-                    (0x463634, 0xF0A69D, 0x9A5A52)
+                    (0xF0D6CF, 0x9D392B, 0xC56A58)
                 } else if hovered {
-                    (0x392E2C, 0xF0A69D, 0x8A514B)
+                    (0xF5E2DC, 0x9D392B, 0xC56A58)
                 } else {
-                    (BACKGROUND, 0xF0A69D, 0x6E4640)
+                    (BACKGROUND, 0x9D392B, 0xC56A58)
                 }
             } else if pressed {
-                (0x26292C, TEXT, 0x565C63)
+                (0xE5D8C7, TEXT, 0xB8A994)
             } else if hovered {
-                (0x2E3236, TEXT, 0x565C63)
+                (0xF0E7D8, TEXT, 0xB8A994)
             } else {
-                (BACKGROUND, TEXT, 0x4A4F55)
+                (BACKGROUND, TEXT, 0xC9BBA8)
             };
             let dc = item.hDC;
             let saved = SaveDC(dc);

@@ -6,6 +6,30 @@ use windows::Win32::{
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
 
+pub unsafe fn status_color(hwnd: HWND) -> u32 {
+    let Ok(status) = GetDlgItem(Some(hwnd), 103) else {
+        return 0xAAA39A;
+    };
+    let mut buffer = vec![0u16; GetWindowTextLengthW(status).max(0) as usize + 1];
+    let len = GetWindowTextW(status, &mut buffer).max(0) as usize;
+    let text = String::from_utf16_lossy(&buffer[..len]);
+    if text.contains("失败") || text.contains("停止") || text.contains("错误") {
+        0x9D392B
+    } else if text.contains("完成") {
+        0x3D7652
+    } else if text.contains("暂停") || text.contains("核对") || text.contains("等待") {
+        0xB77A24
+    } else if text.contains("运行")
+        || text.contains("执行")
+        || text.contains("读取")
+        || text.contains("写入")
+    {
+        0xD7653A
+    } else {
+        0xAAA39A
+    }
+}
+
 pub unsafe fn update(hwnd: HWND, dpi: u32) {
     let mut rect = RECT::default();
     if GetClientRect(hwnd, &mut rect).is_err() {
@@ -23,7 +47,7 @@ pub unsafe fn border(hwnd: HWND, dc: HDC, rect: &RECT) {
     let saved = SaveDC(dc);
     SelectObject(dc, GetStockObject(NULL_BRUSH));
     SelectObject(dc, GetStockObject(DC_PEN));
-    SetDCPenColor(dc, COLORREF(0x44403D));
+    SetDCPenColor(dc, COLORREF(status_color(hwnd)));
     let radius = paint::pixels(28, GetDpiForWindow(hwnd));
     let _ = RoundRect(dc, 0, 0, rect.right, rect.bottom, radius, radius);
     let _ = RestoreDC(dc, saved);

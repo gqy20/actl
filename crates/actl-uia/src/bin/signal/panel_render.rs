@@ -24,10 +24,10 @@ pub(super) const WIDTH: f32 = 540.0;
 const MARGIN_X: f32 = 24.0;
 
 /// 主题色(panel.rs GDI 面板同值——迁移后仅渲染引擎变化,色彩语言不变)。
-const BACKGROUND: u32 = 0x222426;
-const SURFACE: u32 = 0x2C2F32;
-const TEXT: u32 = 0xECEEEF;
-const MUTED: u32 = 0xB1B8BE;
+const BACKGROUND: u32 = 0xF7F0E4;
+const SURFACE: u32 = 0xEFE4D2;
+const TEXT: u32 = 0x1A2942;
+const MUTED: u32 = 0x6E6B67;
 /// 风险行琥珀(与横条警示/详情窗警示同源,panel.rs 101 的既有先例)。
 const WARN: u32 = 0xEDB88F;
 /// 主按钮浅蓝实心(hover/pressed 色阶沿用 WM_DRAWITEM 既有三元组)。

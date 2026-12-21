@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ACTL 任务详情</title>
+    <title>ACTL 会话</title>
   </head>
   <body>
     <nav id="preview-tools" hidden aria-label="预览状态"></nav>
@@ -15,14 +15,12 @@
           <div id="summary"></div>
           <p id="feedback" role="status" hidden></p>
         </section>
-        <details id="records-section">
-          <summary>步骤记录</summary>
-          <div class="disclosure-body"><pre id="records"></pre></div>
-        </details>
-        <details id="diagnostics-section">
-          <summary>技术详情</summary>
-          <div class="disclosure-body"><pre id="diagnostics"></pre></div>
-        </details>
+        <nav id="detail-tabs" aria-label="会话视图">
+          <button id="records-tab" aria-selected="true">记录</button>
+          <button id="diagnostics-tab" aria-selected="false">诊断</button>
+        </nav>
+        <section id="records-panel"><pre id="records"></pre></section>
+        <section id="diagnostics-panel" hidden><pre id="diagnostics"></pre></section>
       </main>
       <footer id="preview-footer" hidden>
         <button id="preview-primary" class="primary" disabled></button>
