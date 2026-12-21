@@ -410,7 +410,7 @@ unsafe fn tick(hwnd: HWND) {
         let title = paint::wide(&format!(
             "actl · {}{}",
             if paths.preauthorized() {
-                "预授权·"
+                "自动·"
             } else {
                 ""
             },
