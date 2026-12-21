@@ -23,6 +23,8 @@ fn main() {
 }
 
 fn run() -> Result<serde_json::Value, String> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let config = RealtimeConfig::from_env()?;
     let capture_enabled = std::env::args().any(|arg| arg == "--capture-media");
     let mut media = if capture_enabled {

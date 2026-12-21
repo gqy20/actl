@@ -55,7 +55,7 @@ serde-saphyr 与标准文件锁要求的 MSRV 已同步根 Cargo.toml；实际�
 | MCP HTTP 壳 | `axum` | 跟 0.8 stable | 仅 actl-mcp:承载 StreamableHttpService + Bearer/Origin 中间件 |
 | MCP 熵源 | `getrandom` | 跟 stable | 仅 actl-mcp:256-bit 配对 token(纯安全 API 无 unsafe) |
 | 决策 provider HTTP | `ureq` | =3(native-tls) | 仅 actl-cli decide:同步阻塞 HTTP,schannel 系统栈(不拖 rustls 树);System One 端点(Jev/Kev 族,docs/06 §7.9);命令面唯一出站网络触点,危险候选构造前剥离 |
-| Qwen Realtime WebSocket | `tungstenite` | =0.28(native-tls) | 仅 actl-realtime 边界适配；同步握手与事件收发，不进入 core/uia/flow/cli/browser 执行路径，不使用 MCP |
+| Qwen Realtime WebSocket | `tungstenite` + `rustls` | =0.28 / =0.23 | 仅 actl-realtime 边界适配；同步握手与事件收发，IPv4 优先连接 DashScope，避免 Windows Schannel 重协商卡住；不进入 core/uia/flow/cli/browser 执行路径，不使用 MCP |
 | 序列化 | `serde` + `serde_json` | 跟 stable | envelope 唯一出口 |
 | 流程 YAML | `serde-saphyr` | =2.0.0 | actl-flow；预算限制、重复键拒绝；不启用 include/robotics；实际外部直接依赖去重为 7（含 UIA 开发依赖） |
 | ZIP/OOXML | `zip` | =9.0.5 | 仅 deflate-flate2-zlib-rs；运行时检查与开发打包共用 |

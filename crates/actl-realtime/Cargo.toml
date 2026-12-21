@@ -13,6 +13,7 @@ actl-flow = { path = "../actl-flow" }
 serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
+rustls.workspace = true
 
 [lints]
 workspace = true

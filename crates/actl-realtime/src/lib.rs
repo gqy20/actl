@@ -3,6 +3,7 @@ use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
@@ -11,9 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use actl_flow::realtime_prompt::RealtimePrompt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tungstenite::client::{IntoClientRequest, connect_with_config};
+use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
+use tungstenite::{Message, WebSocket, client_tls_with_config, stream::MaybeTlsStream};
 
 pub const DEFAULT_MODEL: &str = "qwen3.8-omni-flash-realtime";
 pub const DEFAULT_URL: &str =
@@ -573,7 +574,7 @@ pub fn set_read_timeout(
 ) -> Result<(), String> {
     let result = match socket.get_mut() {
         MaybeTlsStream::Plain(stream) => Some(stream.set_read_timeout(Some(timeout))),
-        MaybeTlsStream::NativeTls(stream) => Some(stream.get_ref().set_read_timeout(Some(timeout))),
+        MaybeTlsStream::Rustls(stream) => Some(stream.sock.set_read_timeout(Some(timeout))),
         _ => None,
     };
     result
@@ -608,7 +609,22 @@ pub fn connect_qwen(
     let mut websocket_config = WebSocketConfig::default();
     websocket_config.max_message_size = Some(16 * 1024 * 1024);
     websocket_config.max_frame_size = Some(4 * 1024 * 1024);
-    let (mut socket, _) = connect_with_config(request, Some(websocket_config), 3)
+    // DashScope currently advertises an unreachable IPv6 address on some Windows
+    // networks. Resolve once and prefer IPv4 so the handshake does not stall on
+    // the first IPv6 candidate.
+    let host = request
+        .uri()
+        .host()
+        .ok_or_else(|| "realtime URL has no host".to_string())?;
+    let port = request.uri().port_u16().unwrap_or(443);
+    let address = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("realtime DNS lookup failed: {e}"))?
+        .find(|address| address.is_ipv4())
+        .ok_or_else(|| "realtime DNS lookup returned no IPv4 address".to_string())?;
+    let stream = TcpStream::connect_timeout(&address, std::time::Duration::from_secs(8))
+        .map_err(|e| format!("realtime TCP connect failed: {e}"))?;
+    let (mut socket, _) = client_tls_with_config(request, stream, Some(websocket_config), None)
         .map_err(|e| format!("realtime websocket handshake failed: {e}"))?;
     let created = read_json(&mut socket)?;
     if created.get("type").and_then(Value::as_str) == Some("error") {

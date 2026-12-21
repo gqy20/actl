@@ -27,7 +27,9 @@ uiautomation = "0.25.1"
 # ProviderUnavailable 语义与 TECH_STACK §3 登记见 docs/06 decide 节。
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 # Qwen Realtime boundary adapter: synchronous WebSocket handshake only.
-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "native-tls"] }
+# rustls avoids the Schannel renegotiation stall observed on the DashScope WebSocket endpoint.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 windows = { version = "0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Com_StructuredStorage", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_UI_Shell"] }
 webview2-com = "=0.39.1"
 
