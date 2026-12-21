@@ -20,7 +20,7 @@ quirks:
     note: >-
       launch 带不存在的文件路径 → 应用内弹确认框(标题「记事本」,
       name=找不到文件: <路径>。
-要创建新文件吗?,按钮 是/否)阻塞
+      要创建新文件吗?,按钮 是/否)阻塞
       窗口就绪,wait --window <文件名> 随之超时——launch 文件名锚前
       确保文件存在;误触弹窗的保守处置=点 否(不创建,弹窗内按钮
       role=Button 与 Text 同名双命中,用 uia: 严格匹配收窄)。
@@ -35,6 +35,18 @@ quirks:
   - id: save_prompt_in_window_dialog
     note: 脏标签关闭的「保存/不保存/取消」确认是**应用内 XAML 对话框**(子窗 name:记事本,按钮 id=PrimaryButton 保存/SecondaryButton 不保存/CloseButton 取消)——list-windows 看不到它,判定用 snapshot 找按钮;白名单清理动词 = 点击 `SecondaryButton | 不保存`(标签级废弃,TabState 根清)。
 routes:
+  - id: open_notepad
+    description: 打开 Windows 记事本（记事本、Notepad）
+    status: manual
+    verify: 核对可见前台窗口属于 Notepad，并确认文档编辑区可见。恢复的历史标签需要分别核对。
+    steps:
+      - ["launch", "notepad.exe"]
+  - id: open_existing_text_file
+    description: 用记事本打开已确认存在的本地文本文件（打开文本文件、打开 TXT）
+    status: manual
+    verify: 核对当前标签或窗口对应目标文件名，确认编辑区已显示内容；发现文件创建提示时交由用户判断。
+    steps:
+      - ["launch", "notepad.exe", "{abs_file}"]
   - id: explore_explore_l2_notepad_input_zh
     description: 在记事本输入中文文本（探索回写）
     status: verified

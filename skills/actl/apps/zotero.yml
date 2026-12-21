@@ -34,7 +34,8 @@ quirks:
   - id: reader_text_scope
     note: Zotero Reader 的 text 是阅读器工具栏和页码信息，不能当作 PDF 正文提取能力。
   - id: pdf_reader_focus_trap
-    note: **PDF 阅读页焦点陷阱**:pdf.js 内嵌文档劫持键盘焦点——文库工具栏元素(快速搜索 Edit)的 UIA SetFocus 读回不符(focus 原语 NOT_ACTIONABLE focus_readback_mismatch 实证,焦点仍在 PDF Page 元素)。文库视图切回后恢复。UIA Invoke 也不转移键盘焦点(click ok 焦点不变,Firefox a11y 特性)——需要键盘焦点的动作先走 focus 原语并核验读回。
+    note: >-
+      **PDF 阅读页焦点陷阱**:pdf.js 内嵌文档劫持键盘焦点——文库工具栏元素(快速搜索 Edit)的 UIA SetFocus 读回不符(focus 原语 NOT_ACTIONABLE focus_readback_mismatch 实证,焦点仍在 PDF Page 元素)。文库视图切回后恢复。UIA Invoke 也不转移键盘焦点(click ok 焦点不变,Firefox a11y 特性)——需要键盘焦点的动作先走 focus 原语并核验读回。
   - id: quick_search_dual_match_and_setvalue
     note: 快速搜索双命中:name:快速搜索 同时匹配「快速搜索模式」Button(zotero-tb-search-menu-button)与搜索 Edit——复合选择器 `uia:{"match":{"role":"Edit","name":"快速搜索"}}` 精确锁定。搜索框写入走 **set-value**(ValuePattern 可写,无需键盘焦点,读回确认;type 键盘通道依赖焦点——见 pdf_reader_focus_trap);esc 清空恢复。
   - id: tabs_menu_navigation

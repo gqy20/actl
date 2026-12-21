@@ -18,6 +18,18 @@ quirks:
   - id: address_bar_xaml_form
     note: 地址栏实际形态 = `Edit name:地址栏 id=TextBox`(XAML 双态控件;调研的 view_1012 形态与 26200 不符,勿写死)。面包屑显示态下该 Edit 的 value **恒空**——不是路径读取通道;当前路径的确定性读取 = 窗口标题(全路径 + " - 文件资源管理器"后缀,strip 即得);面包屑按钮名是类名(PART_ItemButton)无路径文本。地址栏的用途是**写**(点击进入编辑态输入路径导航),不是读。
 routes:
+  - id: open_file_explorer
+    description: 打开文件资源管理器（资源管理器、文件浏览器、File Explorer，人工快捷键 Win+E）
+    status: manual
+    verify: 用原生窗口清单确认出现可见的文件资源管理器窗口，核对前台 HWND 与窗口身份；桌面或任务栏外壳不作为文件窗口。
+    steps:
+      - ["launch", "explorer.exe"]
+  - id: open_folder
+    description: 打开一个已确认存在的本地目录（打开文件夹、进入目录）
+    status: manual
+    verify: 核对可见资源管理器的窗口身份，并读回当前目录路径，与 abs_dir 一致。
+    steps:
+      - ["launch", "explorer.exe", "{abs_dir}"]
   - id: open_dir_and_collect_files
     description: 打开目录并全量收集文件列表(collect 有界收集,零注入)
     status: verified

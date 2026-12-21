@@ -188,6 +188,24 @@ fn inline_rejected(reference: &str, index: usize, token: &str) -> CtlError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn bundled_application_packs_decode_with_the_workflow_loader() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/actl/apps");
+        for entry in std::fs::read_dir(root).expect("bundled packs directory") {
+            let path = entry.expect("pack directory entry").path();
+            if path.extension().is_some_and(|ext| ext == "yml") {
+                let text = std::fs::read_to_string(&path).expect("UTF-8 pack");
+                let pack = crate::decode_yaml(&text)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                assert!(
+                    pack["routes"].is_array(),
+                    "{}: routes array",
+                    path.display()
+                );
+            }
+        }
+    }
+
     fn write(root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

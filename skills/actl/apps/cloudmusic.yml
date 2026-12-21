@@ -34,7 +34,8 @@ routes:
     steps:
       - ["get", "role:Document", "--property", "text", "--app", "{window}"]
   - id: search
-    description: 唯一 Edit 点击聚焦后 focused: 单调用输入并提交
+    description: >-
+      唯一 Edit 点击聚焦后 focused: 单调用输入并提交
     status: verified
     verify: 结果页快照含查询词（输入框 name 是推荐词，不作内容断言）
     steps:

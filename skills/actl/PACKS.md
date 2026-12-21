@@ -2,8 +2,8 @@
 
 pack 是"给 agent 读的应用知识"——路线(routes)+ 怪癖(quirks)+ 信任元数据,
 由 skill 层消费;**核心 CLI 永不读 pack**(应用知识不进核心,见 AGENTS.md 仓库地图)。
-本文件是 pack 格式的单一事实来源;机械校验 = `cargo xtask lint-packs [目录]`
-(已入 gate,pre-push 与 CI 随之生效)。
+本文件是 pack 格式的单一事实来源。`cargo xtask lint-packs [目录]` 检查字段和命令。
+随仓库分发的应用档案还通过 `actl-flow` 测试，用 `pack_ref` 的 YAML 解析器读取。
 
 ## 定位与边界
 
@@ -61,6 +61,7 @@ pack 是"给 agent 读的应用知识"——路线(routes)+ 怪癖(quirks)+ 信�
 - `*_selector`、`anchor`、`target` 默认表示现场核对唯一的语义选择器（如组合定位），不得偷偷填入未绑定 ref。不支持 `--snapshot` 的命令也须先重新观察目标。
 - 输入框的 Enter、全选、删除、粘贴优先使用 `press --target`；ref 目标同时绑定 `--snapshot`。它只断言焦点，不会聚焦；被拒绝时先核对实际输入框，不删除参数绕过拒绝。
 - `verify` 是调用方必须执行的结果核验要求，不能把读取成功当成内容匹配。窗口清单、空闲查询和 UIA 观察失败均保留错误；不能转成“没有窗口”“没有人操作”或“已关闭”。
+- 启动路线的 `description` 可用于检索，`verify` 供调用方核对窗口身份和就绪状态。固定流程需要执行启动与观察时，可用 [app-launch-observe.yml](workflows/app-launch-observe.yml)；`pack_ref` 展开的是命令步骤，写入步骤的可执行核验由流程声明。
 
 ## 修订后的验证状态
 

@@ -234,6 +234,18 @@ quirks:
       headless 全六假设已验(可见命中/隐藏不计/自定义横幅
       显式中/垃圾选择器 PROTOCOL/干净页通过/会话清零)
 routes:
+  - id: open_edge
+    description: 打开 Microsoft Edge（Edge、微软浏览器）
+    status: manual
+    verify: 在原生窗口清单核对可见窗口身份确属 Edge，再确认其当前前台状态。
+    steps:
+      - ["launch", "msedge"]
+  - id: open_chrome
+    description: 打开 Google Chrome（Chrome、谷歌浏览器）
+    status: manual
+    verify: 在原生窗口清单核对可见窗口身份确属 Chrome，再确认其当前前台状态。
+    steps:
+      - ["launch", "chrome"]
   - id: window_title_read
     description: 读浏览器窗口标题(=当前标签页页面名+浏览器后缀;标签切换标题随变)
     status: verified
