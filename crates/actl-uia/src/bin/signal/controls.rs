@@ -1,12 +1,18 @@
 //! Explicit, focusable control window using standard Windows accessible controls.
 use super::{flow_ui, model, paint};
+use std::os::windows::process::CommandExt;
 use std::sync::OnceLock;
+use std::{
+    cell::RefCell,
+    process::{Child, Command, Stdio},
+};
 thread_local! {
     static EXPANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RECORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FONT_DPI: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static LAST_LAYOUT: std::cell::Cell<Option<[i64; 9]>> = const { std::cell::Cell::new(None) };
     static LOCAL_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static REALTIME_CHILD: RefCell<Option<Child>> = const { RefCell::new(None) };
 }
 static BOUND_FLOW: OnceLock<Option<String>> = OnceLock::new();
 use actl_core::state::{SignalPaths, unix_ms};
@@ -34,6 +40,7 @@ const CONTROLS: &[(i32, &str, i32, i32, i32, i32)] = &[
     (101, "", 24, 272, 512, 44),
     (10, "暂停", 24, 330, 148, 32),
     (11, "继续", 24, 330, 148, 32),
+    (18, "开始实时会话", 24, 330, 148, 32),
     (17, "步骤记录  ›", 24, 220, 148, 32),
     (106, "", 24, 256, 512, 160),
     (14, "技术详情  ›", 24, 220, 148, 32),
@@ -308,9 +315,37 @@ unsafe fn visible(hwnd: HWND, id: i32, show: bool) {
 }
 unsafe fn refresh(hwnd: HWND) {
     let paths = SignalPaths::default();
+    reap_realtime_child(&paths);
     let _ = current();
     let id = BOUND_FLOW.get().and_then(|id| id.as_deref());
     refresh_with(hwnd, &paths, id);
+}
+
+fn reap_realtime_child(paths: &SignalPaths) {
+    let exited = REALTIME_CHILD.with(|slot| {
+        let mut child = slot.borrow_mut();
+        let Some(process) = child.as_mut() else {
+            return false;
+        };
+        match process.try_wait() {
+            Ok(Some(_)) => {
+                *child = None;
+                true
+            }
+            Ok(None) => false,
+            Err(_) => false,
+        }
+    });
+    if exited
+        && let Some(mut state) = paths.read_realtime()
+        && state.status != "stopped"
+    {
+        state.status = "stopped".into();
+        state.stage = "Realtime 会话已退出".into();
+        state.feedback = "后台实时进程已结束".into();
+        state.updated_ms = unix_ms();
+        let _ = paths.write_realtime(&state);
+    }
 }
 
 unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeDisplayState) {
@@ -356,6 +391,7 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     visible(hwnd, 11, paused && !stopped);
     visible(hwnd, 12, !stopped);
     visible(hwnd, 13, paused && !stopped);
+    visible(hwnd, 18, false);
     set_text(hwnd, 10, "暂停");
     set_text(hwnd, 11, "接管桌面");
     set_text(hwnd, 13, "继续会话");
@@ -395,6 +431,12 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         refresh_realtime(hwnd, &realtime);
         return;
     }
+    visible(hwnd, 18, true);
+    set_text(hwnd, 18, "开始实时会话");
+    visible(hwnd, 10, false);
+    visible(hwnd, 11, false);
+    visible(hwnd, 12, false);
+    visible(hwnd, 13, false);
     let stopped = paths.stop_requested();
     let repair = paths.execution_generation().is_err();
     let state = id.and_then(|id| flow_ui::read(paths, id));
@@ -625,6 +667,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LOCAL_ERROR.with(|e| e.borrow_mut().clear());
             flow_ui::clear_message();
             set_text(hwnd, 101, "");
+            if wp.0 & 0xffff == 18 {
+                if let Err(error) = start_realtime_process() {
+                    LOCAL_ERROR.with(|e| *e.borrow_mut() = error);
+                }
+                refresh(hwnd);
+                return LRESULT(0);
+            }
             if let Some(realtime) = SignalPaths::default().read_realtime()
                 && matches!(wp.0 & 0xffff, 10..=13)
             {
@@ -672,6 +721,43 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+fn start_realtime_process() -> Result<(), String> {
+    let already_running = REALTIME_CHILD.with(|slot| -> Result<bool, String> {
+        let mut child = slot.borrow_mut();
+        if let Some(process) = child.as_mut() {
+            return Ok(process
+                .try_wait()
+                .map_err(|error| format!("Realtime 进程状态读取失败：{error}"))?
+                .is_none());
+        }
+        Ok(false)
+    })?;
+    if already_running || SignalPaths::default().read_realtime().is_some() {
+        return Ok(());
+    }
+    let executable = std::env::var_os("ACTL_REALTIME_BIN")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(|parent| parent.join("actl-realtime.exe")))
+        })
+        .ok_or_else(|| "找不到 actl-realtime.exe".to_string())?;
+    if !executable.is_file() {
+        return Err(format!("Realtime 程序不存在：{}", executable.display()));
+    }
+    let child = Command::new(&executable)
+        .arg("--capture-media")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(|error| format!("启动 Realtime 失败：{error}"))?;
+    REALTIME_CHILD.with(|slot| *slot.borrow_mut() = Some(child));
+    Ok(())
 }
 pub(super) unsafe fn create_window() -> windows::core::Result<HWND> {
     EXPANDED.with(|v| v.set(false));

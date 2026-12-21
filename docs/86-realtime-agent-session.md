@@ -121,6 +121,9 @@ JPEG 屏幕帧，限制原始帧不超过 190 KiB。`input_audio_buffer.commit` 
 ## 9. Realtime 前端呈现与控制
 
 Realtime 不另起显示进程，复用 `actl-signal` 的悬浮状态条和可展开详情面板。
+用户只需启动 `actl-signal.exe`，控制面板中的“开始实时会话”会按需启动同目录的
+`actl-realtime.exe --capture-media`。Realtime 进程作为后台子进程运行，状态条负责显示
+生命周期和控制，不要求用户手动打开第二个窗口。高级用户仍可直接运行 `actl-realtime.exe`。
 运行时把脱敏后的 `realtime.json` 写入现有信号目录，显示端轮询同一权威快照。
 快照只包含会话状态、当前阶段、function call 名称、actl 结果摘要和反馈文案，
 不包含密钥、音频、截图或完整模型输出。
