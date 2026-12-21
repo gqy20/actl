@@ -34,13 +34,13 @@ use windows::{
 const CONTROLS: &[(i32, &str, i32, i32, i32, i32)] = &[
     (102, "桌面状态", 24, 20, 412, 32),
     (16, "最小化", 448, 20, 40, 32),
-    (15, "关闭", 496, 20, 40, 32),
+    (15, "退出", 496, 20, 40, 32),
     (103, "正在读取状态", 24, 72, 512, 32),
     (100, "正在读取流程状态", 24, 112, 512, 32),
     (101, "", 24, 272, 512, 44),
     (10, "暂停", 24, 330, 148, 32),
     (11, "继续", 24, 330, 148, 32),
-    (18, "开始实时会话", 24, 330, 148, 32),
+    (18, "实时会话", 24, 330, 148, 32),
     (17, "步骤记录  ›", 24, 220, 148, 32),
     (106, "", 24, 256, 512, 160),
     (14, "技术详情  ›", 24, 220, 148, 32),
@@ -432,7 +432,7 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         return;
     }
     visible(hwnd, 18, true);
-    set_text(hwnd, 18, "开始实时会话");
+    set_text(hwnd, 18, "实时会话");
     visible(hwnd, 10, false);
     visible(hwnd, 11, false);
     visible(hwnd, 12, false);
@@ -779,7 +779,7 @@ pub(super) unsafe fn create_window() -> windows::core::Result<HWND> {
     let hwnd = CreateWindowExW(
         WS_EX_APPWINDOW | WS_EX_CONTROLPARENT,
         class,
-        w!("actl · 任务详情"),
+        w!("actl · 会话详情"),
         WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT,
         CW_USEDEFAULT,

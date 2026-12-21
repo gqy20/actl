@@ -642,17 +642,21 @@ unsafe fn details(_hwnd: HWND) {
 }
 
 unsafe fn menu(hwnd: HWND) {
+    let paths = SignalPaths::default();
     let mut lines = vec![
         "急停".into(),
         "修复运行状态".into(),
-        "任务详情".into(),
+        if paths.read_realtime().is_some() {
+            "会话详情".into()
+        } else {
+            "任务详情".into()
+        },
         if IsWindowVisible(hwnd).as_bool() {
             "隐藏".into()
         } else {
             "显示".into()
         },
     ];
-    let paths = SignalPaths::default();
     let action = super::flow_ui::discover(&paths).and_then(|id| {
         let state = super::flow_ui::read(&paths, &id)?;
         match state["status"].as_str()? {
@@ -662,9 +666,9 @@ unsafe fn menu(hwnd: HWND) {
         }
     });
     lines.push(if paths.preauthorized() {
-        "预授权：开（关）".into()
+        "自动：开（关）".into()
     } else {
-        "预授权：关（开）".into()
+        "自动：关（开）".into()
     });
     if let Some((_, resume)) = &action {
         lines.push(if *resume { "继续" } else { "暂停" }.into());
@@ -683,7 +687,7 @@ unsafe fn menu(hwnd: HWND) {
     if let Ok(mut stored) = MENU_RECORD.lock() {
         *stored = Some((lines.len(), start_recording)); // lines.len() = 1-based 序号
     }
-    lines.push("关闭".into());
+    lines.push("退出".into());
     if let Ok(mut stored) = MENU_CLOSE.lock() {
         *stored = Some(lines.len()); // lines.len() = 1-based 序号
     }
@@ -956,9 +960,9 @@ fn idle_card(
     let mut lines = vec![format!("空闲 · {last}")];
     lines.push(
         if paths.preauthorized() {
-            "预授权：开（托盘右键可关闭；让行与急停仍有效）"
+            "自动：开（托盘右键可关闭；让行与急停仍有效）"
         } else {
-            "预授权：关（托盘右键可开启）"
+            "自动：关（托盘右键可开启）"
         }
         .into(),
     );
@@ -971,7 +975,7 @@ fn idle_card(
         .into(),
     );
     if let Some(id) = super::flow_ui::discover(paths) {
-        lines.push(format!("待处理流程 {id}（任务详情可查看）"));
+        lines.push(format!("待处理流程 {id}（会话详情可查看）"));
     }
     lines
 }
