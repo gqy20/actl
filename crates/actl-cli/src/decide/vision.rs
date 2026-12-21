@@ -323,6 +323,42 @@ pub(super) fn prepare(input: &VisionInput) -> Result<VisionPrepared, CtlError> {
     })
 }
 
+pub(super) const QIANWEN_DECISION_MODEL: &str = "decision-model";
+
+pub(super) fn is_qianwen_systemone(endpoint: &str) -> bool {
+    endpoint
+        .split_once('?')
+        .map_or(endpoint, |(path, _)| path)
+        .ends_with("/compatible-mode/v1/systemone")
+}
+
+pub(super) fn encode_qianwen_request(request: &SystemOneRequest<'_>) -> serde_json::Result<String> {
+    #[derive(serde::Serialize)]
+    struct Image<'a> {
+        url: &'a str,
+    }
+    #[derive(serde::Serialize)]
+    struct Request<'a> {
+        model: &'static str,
+        state: &'a str,
+        questions: &'a BTreeMap<&'a str, WireQuestion<'a>>,
+        images: Vec<Image<'a>>,
+    }
+
+    serde_json::to_string(&Request {
+        model: QIANWEN_DECISION_MODEL,
+        state: &request.state,
+        questions: &request.questions,
+        images: request
+            .images
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|url| Image { url })
+            .collect(),
+    })
+}
+
 impl VisionPrepared {
     /// 就绪面 → wire 请求(借用构建,choice 问题强制注入 none)。
     pub fn request(&self) -> SystemOneRequest<'_> {

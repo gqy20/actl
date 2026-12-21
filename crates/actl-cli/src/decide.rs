@@ -206,10 +206,21 @@ impl Provider for UreqProvider<'_> {
             ureq::config::Config::builder()
                 .http_status_as_error(false)
                 .timeout_global(Some(self.timeout))
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .provider(ureq::tls::TlsProvider::NativeTls)
+                        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                        .build(),
+                )
                 .build(),
         );
-        let body = serde_json::to_string(request)
-            .map_err(|e| CtlError::internal(format!("request encode failed: {e}")))?;
+        let qianwen_image = request.images.is_some() && vision::is_qianwen_systemone(self.endpoint);
+        let body = if qianwen_image {
+            vision::encode_qianwen_request(request)
+        } else {
+            serde_json::to_string(request)
+        }
+        .map_err(|e| CtlError::internal(format!("request encode failed: {e}")))?;
         let mut call = agent
             .post(self.endpoint)
             .header("Content-Type", "application/json");
@@ -228,9 +239,28 @@ impl Provider for UreqProvider<'_> {
                         provider_unavailable("response read failed", Some(&e.to_string()), None)
                     })?;
                 if status >= 400 {
+                    let detail = if qianwen_image {
+                        // The service may include invalid request values in diagnostics.
+                        serde_json::from_str::<serde_json::Value>(&detail)
+                            .ok()
+                            .and_then(|value| {
+                                value["error_code"]
+                                    .as_str()
+                                    .or(value["code"].as_str())
+                                    .filter(|code| {
+                                        code.len() <= 64
+                                            && code
+                                                .bytes()
+                                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                                    })
+                                    .map(str::to_owned)
+                            })
+                    } else {
+                        Some(detail.chars().take(400).collect::<String>())
+                    };
                     return Err(provider_unavailable(
                         &format!("provider returned HTTP {status}"),
-                        Some(&detail.chars().take(400).collect::<String>()),
+                        detail.as_deref(),
                         None,
                     ));
                 }
@@ -1118,7 +1148,7 @@ pub(crate) fn run(args: DecideArgs) -> Result<serde_json::Value, CtlError> {
         let prepared = vision_prepare(input)?;
         if args.dry_run {
             let request = prepared.request();
-            return serde_json::to_value(serde_json::json!({
+            let mut summary = serde_json::json!({
                 "dry_run": true,
                 "endpoint": endpoint,
                 "request": {
@@ -1127,8 +1157,11 @@ pub(crate) fn run(args: DecideArgs) -> Result<serde_json::Value, CtlError> {
                         .unwrap_or(serde_json::Value::Null),
                     "images": prepared.image_meta,
                 },
-            }))
-            .map_err(|e| CtlError::internal(format!("request encode failed: {e}")));
+            });
+            if vision::is_qianwen_systemone(&endpoint) {
+                summary["request"]["model"] = serde_json::json!(vision::QIANWEN_DECISION_MODEL);
+            }
+            return Ok(summary);
         }
         let provider = UreqProvider {
             endpoint: &endpoint,

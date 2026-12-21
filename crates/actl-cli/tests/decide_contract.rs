@@ -71,10 +71,14 @@ fn card_json() -> String {
 
 /// 单连接桩 HTTP 服务:接受一次 POST,返回固定 System One 应答。
 fn stub_once(response_body: &str) -> String {
+    stub_once_recording(response_body).0
+}
+
+fn stub_once_recording(response_body: &str) -> (String, std::thread::JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let response_body = response_body.to_owned();
-    std::thread::spawn(move || {
+    let received = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("stub accepts one request");
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -103,8 +107,9 @@ fn stub_once(response_body: &str) -> String {
             response_body
         );
         stream.write_all(response.as_bytes()).unwrap();
+        buffer
     });
-    addr
+    (addr, received)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -164,6 +169,24 @@ fn missing_config_is_protocol_with_recovery_hint() {
             .unwrap_or_default()
             .contains("decision.json"),
         "hint points at decision.json: {envelope}"
+    );
+}
+
+#[test]
+fn https_provider_connection_failure_is_not_an_internal_panic() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("https://127.0.0.1:9/v1/systemone");
+    let card = sandbox.write("card.json", &card_json());
+    let (_, envelope) = sandbox.invoke(&[
+        "decide",
+        "--card",
+        card.to_str().unwrap(),
+        "--timeout-ms",
+        "1000",
+    ]);
+    assert_eq!(
+        envelope["error"]["code"], "PROVIDER_UNAVAILABLE",
+        "{envelope}"
     );
 }
 
@@ -798,6 +821,46 @@ fn vision_consult_flows_answers_to_envelope_and_audit() {
         "image payload never audited: {audit}"
     );
     assert!(line["provider_ms"].is_number());
+}
+
+#[test]
+fn qianwen_systemone_sends_image_objects_and_preserves_the_answer() {
+    let sandbox = Sandbox::new();
+    let response = json!({
+        "model": "decision-model",
+        "answers": {
+            "cell": {"type":"choice", "choice":"B2", "confidence":0.9,
+                     "probabilities":{"B2":0.9,"C3":0.05,"none":0.05}},
+            "dark": {"type":"noul", "noul":0.2}
+        },
+        "usage": {"input_tokens":300},
+        "latency_ms": 42
+    });
+    let (addr, received) = stub_once_recording(&response.to_string());
+    sandbox.write_config(&format!("http://{addr}/compatible-mode/v1/systemone"));
+    let png = sandbox.root.join("grid.png");
+    std::fs::write(&png, TINY_PNG).unwrap();
+    let doc = sandbox.write("vision.json", &vision_doc(&png.to_string_lossy()));
+    let (code, envelope) = sandbox.invoke(&["decide", "--card", doc.to_str().unwrap()]);
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(envelope["data"]["model"], "decision-model");
+    assert_eq!(envelope["data"]["choice"], "B2");
+    assert_eq!(envelope["data"]["answers"]["dark"]["noul"], 0.2);
+
+    let received = received.join().unwrap();
+    let header_end = find(&received, b"\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_slice(&received[header_end + 4..]).unwrap();
+    assert_eq!(body["model"], "decision-model");
+    assert!(
+        body["images"][0]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert!(body["questions"]["cell"]["criteria"].get("none").is_some());
+
+    let audit = std::fs::read_to_string(sandbox.root.join("actl/decision-audit.jsonl")).unwrap();
+    assert!(!audit.contains("data:image"));
 }
 
 #[test]

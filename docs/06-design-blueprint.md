@@ -1442,6 +1442,18 @@ goal 核验的查询类故障（INTERNAL）**不判死运行**：计 errors 如�
 
 **视觉咨询文档形态**（2026-10-14 spec，PRD §1.3 受限判别式视觉咨询 carve-out）：图像由 CLI 本地读取（PNG 魔数 + 单张 10 MiB 校验；base64 为手写 RFC 4648 纯函数，零新依赖），wire 请求携带 `images: [PNG data URL]`（实测 LM Studio `/v1/systemone` + clef-flash：单图/双图、确定性逐位复现、单次前向多问题并行——决策头整输入单物理批，服务端 ubatch 即单请求预算上限，文档形态的上限设计与该预算对齐）。协议纪律与卡形态同源：choice 强制注入 `none`（文档自带 none 键 PROTOCOL `criterion_key_reserved`）、应答幻觉拒绝（`choice_not_offered`）、置信/领先裕度双门槛**逐问题**适用、防注入固定行随 state 携带。应答面：`data.answers` 逐问题结果（choice → `{choice, confidence, probabilities}` 或 `{abstain, confidence, top_choice}`；noul → `{noul}`）；恰一个 choice 问题时另镜像顶层 `choice/abstain/confidence/top_choice`。上限：4 图 ×10 MiB、4 问题、choice 16 选项、state 2000/instructions 256/选项描述 128 字符、qid 与选项键 32 字符。**图像负载永不入 dry-run 输出**（路径+字节数替代 base64）**与审计行**（vision 摘要：state 截断 160 + 问题骨架 + 图像元数据；屏幕内容是待观察数据，且 4 KiB 行预算装不下 base64）。
 
+**千问图片决策**：配置中的 endpoint 使用千问的 `/compatible-mode/v1/systemone` 路径时，视觉咨询发送 `model: "decision-model"` 和 `images: [{"url":"<PNG data URL>"}]`。普通 `/v1/systemone` 继续使用已有图片字符串数组。千问请求复用视觉咨询的 choice、noul、候选校验和弃权规则。dry-run 显示模型及图片路径和大小，审计只保存图片元数据。
+
+千问配置可独立保存，通过 `actl decide --config <千问配置文件> --card <视觉咨询文档>` 选用。下例使用 Token Plan 端点和当前环境里的 `QIANWEN_API_KEY`。按量付费请将 endpoint 与 API Key 换成同一地域的配置。 [千问决策模型 API](https://platform.qianwenai.com/docs/api-reference/decision-model-api)
+
+```json
+{
+  "endpoint": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/systemone",
+  "api_key_env": "QIANWEN_API_KEY"
+}
+```
+
+
 安全不变量（结构性，非提示词约定）：**危险候选在请求构造前剥离**——模型物理不可见，dangerous_only 卡直接 abstain 不触网；`none` 强制入选项（模型有真实弃权出口）；provider 返回非 offering 集的 choice → PROVIDER_UNAVAILABLE（`choice_not_offered`，模型不能幻觉出目标）；confidence < 门槛（默认 0.5）→ abstain `low_confidence` 附 top_choice。**领先裕度双门槛（2026-10-13，fastjev-egolite 同款第三重守卫）**：conf 只答「头名多可信」不答「头名比次名可信多少」——p1-p2 < MIN_LEAD_MARGIN(0.3) → abstain `low_margin` 附 top_choice/confidence（探针实证形态：t_g 大卡 0.604/0.228 薄裕度恰是过 conf 门槛但次名有实质权重的答案；none 不参与裕度；provider 未返回分布时裕度让位，conf 门槛独立工作——旧后端兼容）。**AMBIGUOUS 截断护栏（2026-10-13，third-hand §13.2.1 召回保护的 decide 侧收口）**：`ambiguous_error` 候选超 8 截断时证据带 `total/returned/truncated:true`，decide 见标志 abstain `candidates_truncated` 不触网——在残缺选项集上问模型=把「正确候选恰好被裁掉」变成强迫硬选，正解是收窄选择器/--near。**弃权不是错误**——run 保持 needs_review，裁决权交回人/上层 agent。decide 永不代答危险候选、永不 auto-resume：回填仍走 `flow-resume --decision`，授权语义一寸不移动。
 
 配置 `%LOCALAPPDATA%\actl\decision.json`：`{endpoint, api_key?, api_key_env?, timeout_ms?(10000), min_confidence?(0.5)}`（与 apps.json 同目录同治理）；`--endpoint` 显式给出且无配置文件时免配置直答（本地 llama-server/LM Studio 无鉴权场景）。key 解析序 env > 明文。审计 JSONL 追加于同目录 `decision-audit.jsonl`（>4 MiB 轮换 .old）：卡 id/choice 或 abstain/confidence/provider_ms/model/被剥危险数/responder(CLI vs auto_decide)/**完整卡嵌行**（≤4KiB 卡协议上限兜底体积；每行=请求+应答配对，是模型换版回归与阈值校准的直接语料——docs/08 §7 校准债的偿还通道，front 形态无卡不带）。`--dry-run` 打印请求不触网。
