@@ -647,11 +647,7 @@ unsafe fn menu(hwnd: HWND) {
     let mut lines = vec![
         "急停".into(),
         "修复运行状态".into(),
-        if paths.read_realtime().is_some() {
-            "会话详情".into()
-        } else {
-            "任务详情".into()
-        },
+        "会话详情".into(),
         if IsWindowVisible(hwnd).as_bool() {
             "隐藏".into()
         } else {
@@ -1120,7 +1116,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 tick(hwnd);
             } else {
-                // 点击空白即切换展开/收回(无箭头指示);详情窗口从托盘「任务详情」
+                // 点击空白即切换展开/收回(无箭头指示);详情窗口从托盘「会话详情」
                 // 或收起态右侧按钮进入。
                 set_expanded(hwnd, !EXPANDED.load(Ordering::Relaxed));
             }
