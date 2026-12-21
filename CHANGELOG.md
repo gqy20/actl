@@ -15,6 +15,7 @@
 
 ### Changed
 
+- **Realtime 详情渲染**：详情页面切换为 React + TypeScript，统一由 WebView2 页面管理状态、记录、诊断和会话操作；Rust 侧保留状态快照、权限校验和命令桥，移除页面内的重复 DOM 更新逻辑。
 - **Realtime 发布布局**：标准 ZIP 和本地安装布局纳入 `actl-realtime.exe`，安装后可从同一目录或 PATH 启动 Realtime 边界适配。媒体依赖和显式 `--capture-media` 约束保持不变。
 - **Realtime 单入口启动**：`actl-signal` 控制面板新增“实时会话”，按需启动同目录的 Realtime 后台子进程，用户不需要手动打开第二个窗口。暂停、接管、继续和停止继续使用现有会话控制文件。
 - **显示端菜单文案**：收敛 Realtime 入口、详情、自动权限和显示端生命周期文案为“实时会话”“会话详情”“自动”和“退出”，减少实现层术语。

@@ -592,7 +592,27 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if super::web_details::is_update(msg) {
-        if wp.0 == 1 {
+        if wp.0 == 2 {
+            if let Some(command) = super::web_details::take_command()
+                && command != "tab"
+            {
+                let id = if command == "stop" {
+                    12
+                } else if let Some(state) = SignalPaths::default().read_realtime() {
+                    if state.status == "paused" { 11 } else { 10 }
+                } else if current().is_some_and(|(_, status)| status == "running") {
+                    10
+                } else {
+                    11
+                };
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_COMMAND,
+                    WPARAM((BN_CLICKED as usize) << 16 | id),
+                    LPARAM(0),
+                );
+            }
+        } else if wp.0 == 1 {
             super::web_details::acknowledge_layout(hwnd);
             layout(hwnd, GetDpiForWindow(hwnd));
         } else {

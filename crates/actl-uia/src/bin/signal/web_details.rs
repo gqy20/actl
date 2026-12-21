@@ -10,6 +10,7 @@ use windows::{
 pub const HTML: &str = include_str!("../../../assets/signal-details.html");
 const UPDATE: u32 = WM_APP + 61;
 thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
+thread_local! { static PENDING_COMMAND: RefCell<Option<String>> = const { RefCell::new(None) }; }
 struct State {
     hwnd: HWND,
     controller: Option<ICoreWebView2Controller>,
@@ -27,6 +28,7 @@ struct State {
 enum Message {
     Ready,
     Height(i32),
+    Command(String),
 }
 fn parse_message(source: &str, json: &str) -> Option<Message> {
     if source != "about:blank" || json.len() > 256 {
@@ -34,10 +36,12 @@ fn parse_message(source: &str, json: &str) -> Option<Message> {
     }
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     if value["version"] != 1
-        || value
-            .as_object()?
-            .keys()
-            .any(|key| !matches!(key.as_str(), "version" | "kind" | "height"))
+        || value.as_object()?.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "version" | "kind" | "height" | "command" | "tab"
+            )
+        })
     {
         return None;
     }
@@ -47,6 +51,13 @@ fn parse_message(source: &str, json: &str) -> Option<Message> {
             .as_i64()
             .filter(|h| (32..=4096).contains(h))
             .map(|h| Message::Height(h as i32)),
+        "command" => {
+            let command = value["command"].as_str()?.to_string();
+            if !matches!(command.as_str(), "primary" | "stop" | "tab") {
+                return None;
+            }
+            Some(Message::Command(command))
+        }
         _ => None,
     }
 }
@@ -262,6 +273,11 @@ unsafe fn setup(hwnd: HWND, controller: ICoreWebView2Controller) -> windows::cor
                                         return Some(1);
                                     }
                                 }
+                                Message::Command(command) => {
+                                    PENDING_COMMAND
+                                        .with(|pending| *pending.borrow_mut() = Some(command));
+                                    return Some(2);
+                                }
                             }
                         }
                         None
@@ -445,6 +461,9 @@ pub unsafe fn close(hwnd: HWND) {
 pub fn is_update(message: u32) -> bool {
     message == UPDATE
 }
+pub fn take_command() -> Option<String> {
+    PENDING_COMMAND.with(|pending| pending.borrow_mut().take())
+}
 pub fn acknowledge_layout(hwnd: HWND) {
     STATE.with(|slot| {
         if let Some(state) = slot.borrow_mut().as_mut().filter(|s| s.hwnd == hwnd) {
@@ -472,8 +491,16 @@ mod tests {
             ),
             Some(Message::Height(200))
         );
+        assert_eq!(
+            parse_message(
+                "about:blank",
+                r#"{"version":1,"kind":"command","command":"primary"}"#
+            ),
+            Some(Message::Command("primary".into()))
+        );
         for json in [
             r#"{"version":1,"kind":"resume"}"#,
+            r#"{"version":1,"kind":"command","command":"delete"}"#,
             r#"{"version":1,"kind":"height","height":999999}"#,
             r#"{"version":1,"kind":"ready","task":"other"}"#,
             r#"{"version":2,"kind":"ready"}"#,
