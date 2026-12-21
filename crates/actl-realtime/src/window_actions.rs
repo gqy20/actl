@@ -27,7 +27,7 @@ pub(crate) fn schemas() -> [Value; 3] {
     [
         schema(
             OPEN,
-            "Open an installed desktop app by name. Only on the user's request. Never pass a path, URL, command, or arguments.",
+            "Open an app by name on the user's request. For Windows Settings, use Settings, Display Settings, Sound Settings, or Bluetooth Settings directly. Never pass a path, URL, command, or arguments.",
             json!({"type":"object","properties":{"app":{"type":"string","maxLength":60}},"required":["app"],"additionalProperties":false}),
         ),
         schema(
@@ -73,6 +73,7 @@ impl Window {
 
 enum Target {
     App(String),
+    Settings(&'static str),
     Window(Window),
     Interaction(interaction::Request),
 }
@@ -90,7 +91,10 @@ fn target(tool: &str, arguments: &str) -> Option<Target> {
             && name
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')')))
-        .then(|| Target::App(name.to_owned()));
+        .then(|| match settings_uri(name) {
+            Some(uri) => Target::Settings(uri),
+            None => Target::App(name.to_owned()),
+        });
     }
     let window: Window = serde_json::from_str(arguments).ok()?;
     window.valid().then_some(Target::Window(window))
@@ -151,33 +155,38 @@ impl WindowSession {
         let id = self.id.clone();
         let generation = self.generation.clone();
         let observation = self.observation.clone();
-        Ok(PendingWrite::spawn(call_id, tool, move |cancelled| {
-            let paths = SignalPaths::default();
-            let interrupted = || {
-                cancelled.load(Ordering::Acquire)
-                    || paths.stop_requested()
-                    || paths.read_realtime_control(&id).is_some_and(|control| {
-                        matches!(control.command.as_str(), "pause" | "takeover" | "stop")
-                    })
-            };
-            let mut command = command;
-            command
-                .env("ACTL_TASK_ID", window_action_task(&id))
-                .env("ACTL_EXECUTION_GENERATION", &generation);
-            if let Target::Interaction(request) = target {
-                interaction::run(
-                    request,
-                    &bin,
-                    &id,
-                    &generation,
-                    observation,
-                    screen_enabled,
-                    interrupted,
-                )
-            } else {
-                run(tool, target, &bin, command, interrupted)
-            }
-        }))
+        Ok(PendingWrite::spawn(
+            call_id,
+            tool,
+            Some(&self.id),
+            move |cancelled| {
+                let paths = SignalPaths::default();
+                let interrupted = || {
+                    cancelled.load(Ordering::Acquire)
+                        || paths.stop_requested()
+                        || paths.read_realtime_control(&id).is_some_and(|control| {
+                            matches!(control.command.as_str(), "pause" | "takeover" | "stop")
+                        })
+                };
+                let mut command = command;
+                command
+                    .env("ACTL_TASK_ID", window_action_task(&id))
+                    .env("ACTL_EXECUTION_GENERATION", &generation);
+                if let Target::Interaction(request) = target {
+                    interaction::run(
+                        request,
+                        &bin,
+                        &id,
+                        &generation,
+                        observation,
+                        screen_enabled,
+                        interrupted,
+                    )
+                } else {
+                    run(tool, target, &bin, command, interrupted)
+                }
+            },
+        ))
     }
 }
 
@@ -216,6 +225,11 @@ fn run(
         }
         match target {
             Target::Interaction(_) => return Err("PROTOCOL"),
+            Target::Settings(uri) => {
+                let explorer = PathBuf::from(env::var_os("SystemRoot").ok_or("NOT_FOUND")?)
+                    .join("explorer.exe");
+                command.arg("launch").arg("--").arg(explorer).arg(uri);
+            }
             Target::App(name) => {
                 let path = match system_app(&name) {
                     Some(path) => path,
@@ -257,6 +271,18 @@ pub(super) fn window_matches(window: &Value, target: &Window) -> bool {
             .as_str()
             .is_some_and(|title| !title.trim().is_empty())
         && (window["visible"] != false || window["minimized"] == true)
+}
+
+fn settings_uri(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "设置" | "windows 设置" | "系统设置" | "settings" | "windows settings" => {
+            Some("ms-settings:")
+        }
+        "显示设置" | "屏幕设置" | "display settings" => Some("ms-settings:display"),
+        "声音设置" | "音频设置" | "sound settings" => Some("ms-settings:sound"),
+        "蓝牙设置" | "bluetooth settings" => Some("ms-settings:bluetooth"),
+        _ => None,
+    }
 }
 
 fn system_app(name: &str) -> Option<PathBuf> {
@@ -369,6 +395,22 @@ fn outcome(tool: &str, success: bool, output: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_routes_are_fixed_and_do_not_accept_model_supplied_uris() {
+        assert_eq!(settings_uri("设置"), Some("ms-settings:"));
+        assert_eq!(settings_uri("Windows SETTINGS"), Some("ms-settings:"));
+        assert_eq!(settings_uri("显示设置"), Some("ms-settings:display"));
+        assert_eq!(settings_uri("声音设置"), Some("ms-settings:sound"));
+        assert_eq!(settings_uri("蓝牙设置"), Some("ms-settings:bluetooth"));
+        assert!(matches!(
+            target(OPEN, r#"{"app":"声音设置"}"#),
+            Some(Target::Settings("ms-settings:sound"))
+        ));
+        assert_eq!(settings_uri("ms-settings:sound"), None);
+        assert!(target(OPEN, r#"{"app":"ms-settings:sound"}"#).is_none());
+        assert_eq!(settings_uri("微信设置"), None);
+    }
 
     #[test]
     fn rejects_command_lines_wrong_pids_and_owned_windows() {

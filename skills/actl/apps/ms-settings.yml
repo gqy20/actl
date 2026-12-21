@@ -1,7 +1,7 @@
 pack_format: 1
 name: ms-settings
 display: Windows 设置(ms-settings)
-launch: ms-settings:     # uri 直达;explorer "ms-settings:sound" 等深链各页
+launch: "ms-settings:"
 window: "设置"
 app_version: "Win11 25H2 Settings(SystemSettings.exe)"
 verified_date: 2026-10-14
@@ -14,6 +14,10 @@ quirks:
       免窗内导航树逐页点。启动后同 hwnd 复用(已开的设置窗直接切页,
       不新开窗);同屏多"设置"窗时活动页=element 数最多那个(skeleton
       86+ vs 空壳 5),或逐窗 find 探测。
+  - id: realtime_open
+    note: >-
+      实时工具 actl_open_app 可按设置、显示设置、声音设置、蓝牙设置直接打开。
+      窗口就绪用前台身份核对，进入页面后再按测量目标观察控件。
   - id: foreground_for_full_tree
     note: >-
       设置窗**必须在前台**才有完整树——后台时 Slider/Toggle/ComboBox
@@ -50,14 +54,30 @@ quirks:
       "设置",页导航在窗内(BreadcrumbBarItemButton 可回上级);设置窗
       属用户系统状态(亮度/音量改动留桌面),验证后回原状。
 routes:
-  - id: page_open
-    description: 深链打开指定设置页(变量 {page}:sound/display/notifications/...);actl launch 不认 URI scheme——编排层用 powershell Start-Process ms-settings:<page> 或 cmd /c start(实测均拉起);已有设置窗在场时同窗切页不新开
-    status: verified
-    verify: >-
-      设置窗在场且 find --role Slider(声音/显示页)命中 2 或 1;
-      页面元素数 >5(非空壳窗)。
+  - id: open_settings
+    description: 打开 Windows 设置首页（设置、系统设置、Settings、Windows Settings，人工快捷键 Win+I）
+    status: manual
+    verify: 核对前台窗口属于 SystemSettings.exe，内容区显示「主页」或「Home」。
     steps:
-      - ["launch", "explorer.exe"]
+      - ["launch", "explorer.exe", "ms-settings:"]
+  - id: open_display_settings
+    description: 打开显示设置（屏幕设置、Display Settings）
+    status: manual
+    verify: 核对前台窗口属于 SystemSettings.exe，页面标题为「显示」或「Display」，内容区可见缩放或显示器选项。
+    steps:
+      - ["launch", "explorer.exe", "ms-settings:display"]
+  - id: open_sound_settings
+    description: 打开声音设置（音频设置、Sound Settings）
+    status: manual
+    verify: 核对前台窗口属于 SystemSettings.exe，页面标题为「声音」或「Sound」，内容区可见输入或输出设备。
+    steps:
+      - ["launch", "explorer.exe", "ms-settings:sound"]
+  - id: open_bluetooth_settings
+    description: 打开蓝牙设置（Bluetooth Settings）
+    status: manual
+    verify: 核对前台窗口属于 SystemSettings.exe，页面显示蓝牙设备区域或「添加设备」入口。
+    steps:
+      - ["launch", "explorer.exe", "ms-settings:bluetooth"]
   - id: slider_read_write
     description: 滑块读改(音量/亮度):find --property value 批读;set-value RangeValue 写+verify
     status: verified

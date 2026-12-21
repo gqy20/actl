@@ -1,8 +1,8 @@
 use super::*;
 use actl_core::state::SignalPaths;
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const TOOL: &str = "actl_notepad_write";
@@ -168,6 +168,37 @@ pub(crate) fn run_cancellable_local(
     run_local_with_control(command, interrupted, true)
 }
 
+#[derive(Default)]
+struct NativeAudit {
+    session_id: Option<String>,
+    tool_call_id: Option<String>,
+    children: Vec<Value>,
+}
+
+thread_local! {
+    static NATIVE_AUDIT: std::cell::RefCell<Option<NativeAudit>> = const { std::cell::RefCell::new(None) };
+}
+
+fn record_native(pid: u32, started: Instant, result: &Result<(bool, Value), &'static str>) {
+    NATIVE_AUDIT.with_borrow_mut(|context| {
+        if let Some(context) = context {
+            let (command, duration, code, ok) = match result {
+                Ok((success, value)) => (
+                    audit::identifier(value["command"].as_str()),
+                    value["duration_ms"].as_u64(),
+                    audit::identifier(value["error"]["code"].as_str()),
+                    *success && value["ok"] == true,
+                ),
+                Err(code) => (None, None, Some(*code), false),
+            };
+            context
+                .children
+                .push(json!({"pid":pid,"command":command,"ok":ok,"code":code,
+                "child_elapsed_ms":audit::ms(started),"native_duration_ms":duration}));
+        }
+    });
+}
+
 fn run_local_with_control(
     mut command: Command,
     interrupted: impl Fn() -> bool,
@@ -184,6 +215,17 @@ fn run_local_with_control(
     if cooperative {
         command.env("ACTL_REALTIME_CANCEL_STDIN", "1");
     }
+    NATIVE_AUDIT.with_borrow(|context| {
+        if let Some(context) = context {
+            if let Some(id) = &context.tool_call_id {
+                command.env(actl_core::realtime::REALTIME_TOOL_CALL_ENV, id);
+            }
+            if let Some(id) = &context.session_id {
+                command.env(actl_core::realtime::REALTIME_SESSION_ENV, id);
+            }
+        }
+    });
+    let started = Instant::now();
     let Ok(mut child) = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return Err("LOCAL_LAUNCH_FAILED");
     };
@@ -195,10 +237,10 @@ fn run_local_with_control(
         serde_json::from_slice::<Value>(&bytes).ok()
     });
     let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    let result = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                return reader
+                break reader
                     .join()
                     .ok()
                     .flatten()
@@ -214,10 +256,12 @@ fn run_local_with_control(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("RESULT_UNCERTAIN");
+                break Err("RESULT_UNCERTAIN");
             }
         }
-    }
+    };
+    record_native(child.id(), started, &result);
+    result
 }
 
 pub(crate) fn local_actl(bin: &std::path::Path) -> Command {
@@ -314,41 +358,79 @@ pub(crate) struct PendingWrite {
     pub(crate) tool: &'static str,
     started: Instant,
     cancel: Arc<AtomicBool>,
-    cancelled_ms: AtomicU64,
-    worker: Option<std::thread::JoinHandle<Value>>,
+    cancelled_at: OnceLock<Instant>,
+    worker: Option<std::thread::JoinHandle<(Value, Vec<Value>, Instant)>>,
+    links: Value,
 }
 
 impl PendingWrite {
-    pub(crate) fn cancel(&self) {
-        let _ = self.cancelled_ms.compare_exchange(
-            0,
-            actl_core::state::unix_ms(),
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
+    pub(crate) fn cancel(&self, display: &mut RealtimeDisplayPublisher) {
+        let first = self.cancelled_at.set(Instant::now()).is_ok();
         self.cancel.store(true, Ordering::Release);
+        if first {
+            display.record(
+                "tool_call",
+                "cancel_requested",
+                self.links.clone(),
+                json!({"tool":self.tool}),
+                None,
+                AuditMetrics::default(),
+            );
+        }
     }
 
     pub(crate) fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
+
     pub(crate) fn spawn(
         call_id: &str,
         tool: &'static str,
+        session_id: Option<&str>,
         work: impl FnOnce(&AtomicBool) -> Value + Send + 'static,
     ) -> Self {
         let started = Instant::now();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&cancel);
-        let worker = std::thread::spawn(move || work(&cancelled));
+        let context = NativeAudit {
+            tool_call_id: audit::identifier(Some(call_id)).map(str::to_owned),
+            session_id: session_id.map(str::to_owned),
+            ..NativeAudit::default()
+        };
+        let worker = std::thread::spawn(move || {
+            NATIVE_AUDIT.set(Some(context));
+            let result = work(&cancelled);
+            let finished = Instant::now();
+            let children = NATIVE_AUDIT
+                .take()
+                .map_or_else(Vec::new, |context| context.children);
+            (result, children, finished)
+        });
         Self {
             call_id: call_id.into(),
             tool,
             started,
             cancel,
-            cancelled_ms: AtomicU64::new(0),
+            cancelled_at: OnceLock::new(),
             worker: Some(worker),
+            links: Value::Null,
         }
+    }
+
+    pub(crate) fn attach_audit(&mut self, display: &mut RealtimeDisplayPublisher, event: &Value) {
+        self.links = display.response_links(Some(event));
+        display.record(
+            "tool_call",
+            "dispatched",
+            self.links.clone(),
+            json!({"tool":self.tool}),
+            None,
+            AuditMetrics::default(),
+        );
+    }
+
+    pub(crate) fn audit_links(&self) -> &Value {
+        &self.links
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -357,47 +439,83 @@ impl PendingWrite {
             .is_some_and(|worker| worker.is_finished())
     }
 
-    fn finish_worker(&mut self) -> Value {
-        self.worker
-            .take()
-            .and_then(|worker| worker.join().ok())
-            .unwrap_or_else(|| rejected("WRITE_UNCERTAIN"))
-    }
-
     pub(crate) fn complete(
         mut self,
         cancelled: bool,
         display: &mut RealtimeDisplayPublisher,
     ) -> Value {
         if cancelled {
-            self.cancel();
+            self.cancel(display);
         }
-        let result = self.finish_worker();
-        let cancelled_ms = self.cancelled_ms.load(Ordering::Acquire);
-        let stop_latency_ms =
-            (cancelled_ms != 0).then(|| actl_core::state::unix_ms().saturating_sub(cancelled_ms));
-        let summary = json!({"ok":result["ok"],"verified":result["verified"],"code":result["code"],"status":result["status"],
-            "steps":result["steps"],"cancel_latency_ms":stop_latency_ms});
-        display.audit(
-            if result["verified"] == true {
-                "verified"
-            } else if result["ok"] == true {
-                "delivered"
-            } else {
-                "failed"
-            },
-            if self.tool == TOOL {
-                "notepad_write"
-            } else {
-                self.tool
-            },
-            Some(&summary.to_string()),
-            AuditMetrics {
-                latency_ms: self.started.elapsed().as_millis() as u64,
-                ..Default::default()
-            },
-        );
-        function_call_output(&self.call_id, result)
+        let (result, children, finished) = self
+            .worker
+            .take()
+            .and_then(|work| work.join().ok())
+            .unwrap_or_else(|| (rejected("RESULT_UNCERTAIN"), Vec::new(), Instant::now()));
+        let status = result_status(self.tool, &result);
+        let cancel_to_settled_ms = self
+            .cancelled_at
+            .get()
+            .and_then(|at| finished.checked_duration_since(*at))
+            .map(|elapsed| elapsed.as_millis() as u64);
+        let output = function_call_output(&self.call_id, result.clone());
+        let item_counts: serde_json::Map<String, Value> =
+            ["windows", "elements", "dialogs", "candidates", "steps"]
+                .iter()
+                .filter_map(|&key| {
+                    result["data"][key]
+                        .as_array()
+                        .or(result[key].as_array())
+                        .map(|items| (key.into(), json!(items.len())))
+                })
+                .collect();
+        let steps = result["steps"].as_array().map(|steps| {
+            steps.iter().map(|step| json!({
+                "kind":audit::identifier(step["kind"].as_str()), "ok":step["ok"].as_bool(), "verified":step["verified"].as_bool(),
+                "code":audit::identifier(step["code"].as_str()), "status":audit::identifier(step["status"].as_str()),
+                "elapsed_ms":step["latency_ms"].as_u64(), "verification_ms":step["verification_ms"].as_u64()
+            })).collect::<Vec<_>>()
+        });
+        let links = self.links.clone();
+        display.record("tool_result", status, links.clone(),
+            json!({"tool":self.tool,"ok":result["ok"].as_bool(),"verified":result["verified"].as_bool(),
+                "code":audit::identifier(result["code"].as_str()),"actl_code":audit::identifier(result["actl_code"].as_str()),
+                "status":audit::identifier(result["status"].as_str()), "steps":steps, "output_item_counts":item_counts,
+                "cancel_requested":self.cancelled_at.get().is_some(),"cancel_to_settled_ms":cancel_to_settled_ms,
+                "dispatch_to_settled_ms":finished.duration_since(self.started).as_millis() as u64,
+                "settled_to_result_ms":audit::ms(finished),
+                "output_bytes":output["item"]["output"].as_str().map(str::len),
+                "native_calls":children}),
+            None, AuditMetrics::default());
+        if !cancelled {
+            display.continue_after(&links);
+        }
+        output
+    }
+}
+
+fn result_status(tool: &str, result: &Value) -> &'static str {
+    if result["verified"] == true {
+        "verified"
+    } else if result["ok"] == true {
+        if matches!(
+            tool,
+            "actl_list_windows"
+                | "actl_get"
+                | "actl_snapshot"
+                | "actl_front_report"
+                | interaction::INSPECT
+        ) {
+            "observed"
+        } else {
+            "delivered"
+        }
+    } else {
+        match result["code"].as_str() {
+            Some("RESULT_UNCERTAIN" | "WRITE_UNCERTAIN" | "NEEDS_REVIEW") => "uncertain",
+            Some("ABORTED" | "CANCELLED") => "cancelled",
+            _ => "failed",
+        }
     }
 }
 
@@ -428,8 +546,9 @@ pub(crate) fn start(
         )));
     };
     let session_id = session_id.to_owned();
-    Ok(Ok(PendingWrite::spawn(call_id, TOOL, move |cancelled| {
-        target.write(&draft.text, &session_id, cancelled)
+    Ok(Ok(PendingWrite::spawn(call_id, TOOL, Some(&session_id), {
+        let session_id = session_id.clone();
+        move |cancelled| target.write(&draft.text, &session_id, cancelled)
     })))
 }
 

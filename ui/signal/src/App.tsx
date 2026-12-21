@@ -105,7 +105,10 @@ export function App() {
           {pending ? pendingLabels[pending] : snapshot.status}
         </span>}
       </div>}
-      {realtime && typeof snapshot.screenEnabled === 'boolean' && <button className="screen-toggle" aria-pressed={snapshot.screenEnabled} disabled={snapshot.phase === 'paused' || snapshot.phase === 'stopping'} onClick={() => sendCommand('screen')}>
+      {realtime && typeof snapshot.micEnabled === 'boolean' && <button className="screen-toggle" aria-pressed={!snapshot.micEnabled} disabled={snapshot.phase === 'stopping'} onClick={() => sendCommand('mic')}>
+        {snapshot.micEnabled ? '静音麦克风' : '打开麦克风'}
+      </button>}
+      {realtime && typeof snapshot.screenEnabled === 'boolean' && <button className="screen-toggle" aria-pressed={snapshot.screenEnabled} disabled={snapshot.phase === 'stopping'} onClick={() => sendCommand('screen')}>
         {snapshot.screenEnabled ? '停止共享屏幕' : '共享屏幕'}
       </button>}
       {realtime && snapshot.caption && <p className="caption" aria-label="回答字幕">{snapshot.caption}</p>}

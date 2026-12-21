@@ -74,26 +74,34 @@ pub(crate) fn verify_value(
     let Some(expected) = expected else {
         return Ok(());
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        crate::feedback::check_stop()?;
-        let current = crate::identity::identity(element);
-        if !crate::identity::same_instance(identity, &current) {
-            return Err(CtlError::with_evidence(
-                ErrorCode::StaleRef,
-                "input was delivered but target identity changed during readback; do not replay input",
-                json!({"delivered":delivered,"value_verified":false}),
-            ));
+    let started = std::time::Instant::now();
+    let result = (|| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            crate::feedback::check_stop()?;
+            let current = crate::identity::identity(element);
+            if !crate::identity::same_instance(identity, &current) {
+                return Err(CtlError::with_evidence(
+                    ErrorCode::StaleRef,
+                    "input was delivered but target identity changed during readback; do not replay input",
+                    json!({"delivered":delivered,"value_verified":false}),
+                ));
+            }
+            let value = readback(crate::read::read_value(element), delivered)?;
+            if normalize_newlines(&value) == normalize_newlines(expected) {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(mismatch_error(delivered, expected, &value));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(crate::timing().poll_ms));
         }
-        let value = readback(crate::read::read_value(element), delivered)?;
-        if normalize_newlines(&value) == normalize_newlines(expected) {
-            return Ok(());
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(mismatch_error(delivered, expected, &value));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(crate::timing().poll_ms));
-    }
+    })();
+    actl_core::signal_session::realtime_verification(
+        result.is_ok(),
+        started.elapsed().as_millis() as u64,
+    );
+    result
 }
 
 #[cfg(test)]

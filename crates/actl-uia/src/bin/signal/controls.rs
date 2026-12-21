@@ -291,7 +291,7 @@ unsafe fn refresh(hwnd: HWND) {
     refresh_with(hwnd, &paths, id);
 }
 
-pub(super) fn reap_realtime_child(paths: &SignalPaths) {
+fn reap_realtime_child(paths: &SignalPaths) {
     let exited = REALTIME_CHILD.with(|slot| {
         let mut child = slot.borrow_mut();
         let Some(process) = child.as_mut() else {
@@ -317,6 +317,11 @@ pub(super) fn reap_realtime_child(paths: &SignalPaths) {
         state.updated_ms = unix_ms();
         let _ = paths.write_realtime(&state);
     }
+}
+
+pub(super) unsafe fn refresh_live(hwnd: HWND, paths: &SignalPaths) {
+    reap_realtime_child(paths);
+    super::popup::show_realtime(hwnd, paths.read_realtime().as_ref());
 }
 
 pub(super) fn realtime_window_request(
@@ -389,10 +394,20 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     set_text(hwnd, 103, &realtime.stage);
     set_text(hwnd, 100, &body);
     set_text(hwnd, 106, &records);
-    let diagnostic = format!(
+    let mut diagnostic = format!(
         "session_id：{}\r\nseq：{}\r\nstatus：{}\r\n{}",
         realtime.session_id, realtime.seq, realtime.status, usage
     );
+    if realtime.audit_write_failures != 0 {
+        diagnostic.push_str(&format!(
+            "\r\n审计日志写入失败 · {} 条未保存",
+            realtime.audit_write_failures
+        ));
+    }
+    if !realtime.audit_timeline.is_empty() {
+        diagnostic.push_str("\r\n\r\n近期会话事件\r\n");
+        diagnostic.push_str(&realtime.audit_timeline.join("\r\n"));
+    }
     set_text(hwnd, 107, &diagnostic);
     set_text(hwnd, 101, &realtime.feedback);
     visible(hwnd, 101, !realtime.feedback.is_empty());
@@ -423,7 +438,8 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
         "body":body, "records":records, "diagnostics":diagnostic, "feedback":realtime.feedback,
         "primary":if paused {"继续"} else {"暂停"}, "primaryEnabled":!stopped && !stopping && realtime.status != "connecting",
         "stop":if stopping {"停止中"} else {"停止"}, "shortcut":if stopped {""} else {"Ctrl+Alt+F12"},
-        "phase":realtime.status, "caption":realtime.caption, "screenEnabled":realtime.screen_enabled
+        "phase":realtime.status, "caption":realtime.caption, "screenEnabled":realtime.screen_enabled,
+        "micEnabled":realtime.mic_enabled
     }).to_string();
     super::web_details::tick(hwnd, &json);
     for id in [10, 11, 12, 13, 14, 17, 18, 100, 101, 103, 104, 106, 107] {
@@ -651,19 +667,28 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 && command != "tab"
             {
                 let paths = SignalPaths::default();
-                let result = if command == "screen" {
+                let result = if matches!(command.as_str(), "screen" | "mic") {
                     paths
                         .read_realtime()
-                        .filter(|state| {
-                            state.is_active()
-                                && state.status != "paused"
-                                && state.status != "stopping"
+                        .filter(|state| state.is_active() && state.status != "stopping")
+                        .and_then(|state| {
+                            (if command == "mic" {
+                                state.mic_enabled
+                            } else {
+                                state.screen_enabled
+                            })
+                            .map(|on| (state.session_id, on))
                         })
-                        .and_then(|state| state.screen_enabled.map(|on| (state.session_id, on)))
-                        .ok_or_else(|| "当前会话无法切换屏幕共享".into())
+                        .ok_or_else(|| "当前会话无法切换采集状态".into())
                         .and_then(|(id, on)| {
+                            let action = match (command.as_str(), on) {
+                                ("mic", true) => "mic_off",
+                                ("mic", false) => "mic_on",
+                                (_, true) => "screen_off",
+                                (_, false) => "screen_on",
+                            };
                             paths
-                                .request_realtime(&id, if on { "screen_off" } else { "screen_on" })
+                                .request_realtime(&id, action)
                                 .map_err(|e| e.to_string())
                         })
                 } else if command == "stop" {

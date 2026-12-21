@@ -26,6 +26,135 @@ struct Popup {
     selected: Option<usize>,
 }
 static POPUP: Mutex<Option<Popup>> = Mutex::new(None);
+thread_local! {
+    static LIVE: std::cell::RefCell<Option<(HWND, Vec<String>, RECT)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Independent of the menus and hover cards. Never receives focus or pointer input.
+pub(super) unsafe fn show_realtime(
+    owner: HWND,
+    state: Option<&actl_core::realtime::RealtimeDisplayState>,
+) {
+    LIVE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let state = state.filter(|state| state.is_active() && IsWindowVisible(owner).as_bool());
+        let Some(state) = state else {
+            if let Some((hwnd, _, _)) = slot.take() {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        };
+        let mut lines: Vec<String> = state.activity.iter().rev().take(2).rev().cloned().collect();
+        let transcript = [&state.last_transcript, &state.live_transcript]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        for current in [&transcript, &state.caption]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+        {
+            let chars = current
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<Vec<_>>();
+            let start = chars
+                .len()
+                .saturating_sub(if current == &state.caption { 39 } else { 78 });
+            lines.extend(chars[start..].chunks(39).map(|line| line.iter().collect()));
+        }
+        if lines.is_empty() {
+            lines.push(state.stage.clone());
+        }
+        if let Some((hwnd, old_lines, old_rect)) = slot.as_mut() {
+            let mut anchor = RECT::default();
+            if GetWindowRect(owner, &mut anchor).is_err() {
+                return;
+            }
+            if *old_lines == lines && *old_rect == anchor {
+                return;
+            }
+            place_live(*hwnd, owner, anchor, &lines);
+            *old_lines = lines;
+            *old_rect = anchor;
+            return;
+        }
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return;
+        };
+        let class = w!("actl_signal_live");
+        let _ = RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(live_proc),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let mut anchor = RECT::default();
+        if GetWindowRect(owner, &mut anchor).is_err() {
+            return;
+        }
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+            class,
+            w!("ACTL"),
+            WS_POPUP,
+            anchor.left,
+            anchor.bottom,
+            0,
+            0,
+            Some(owner),
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            return;
+        };
+        place_live(hwnd, owner, anchor, &lines);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        *slot = Some((hwnd, lines, anchor));
+    });
+}
+
+unsafe extern "system" fn live_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe fn place_live(hwnd: HWND, owner: HWND, anchor: RECT, lines: &[String]) {
+    let dpi = GetDpiForWindow(owner);
+    let width = paint::pixels(440, dpi);
+    let height = paint::pixels(16 + lines.len() as i32 * 28, dpi);
+    let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let _ = GetMonitorInfoW(monitor, &mut info);
+    let x = anchor.left.clamp(
+        info.rcWork.left,
+        (info.rcWork.right - width).max(info.rcWork.left),
+    );
+    let gap = paint::pixels(6, dpi);
+    let y = if anchor.bottom + gap + height <= info.rcWork.bottom {
+        anchor.bottom + gap
+    } else {
+        (anchor.top - gap - height).max(info.rcWork.top)
+    };
+    let _ = SetWindowPos(
+        hwnd,
+        Some(HWND_TOPMOST),
+        x,
+        y,
+        width,
+        height,
+        SWP_NOACTIVATE,
+    );
+    paint::draw_popup(hwnd, lines, false, None);
+}
 pub unsafe fn hide() {
     let old = POPUP.lock().ok().and_then(|mut p| p.take());
     if let Some(p) = old {

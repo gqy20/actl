@@ -1,6 +1,6 @@
 import { parseSnapshot } from './model.ts';
 
-export type NativeCommand = 'primary' | 'stop' | 'tab' | 'screen';
+export type NativeCommand = 'primary' | 'stop' | 'tab' | 'screen' | 'mic';
 
 export interface NativeBridge {
   postMessage(message: { version: 1; kind: 'ready' | 'height' | 'command'; height?: number; command?: NativeCommand; tab?: 'records' | 'diagnostics' }): void;

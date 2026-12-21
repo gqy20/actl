@@ -221,6 +221,42 @@ fn journal_preserves_task_events_without_private_content_or_heartbeats() {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn realtime_journal_links_delivery_and_readback_without_input_contents() {
+    use actl_core::signal_session::{ActionGuard, realtime_tool, realtime_verification};
+
+    let root = root();
+    let mut session = SignalSession::start(SignalPaths::at(&root), "type", Some("PRIVATE TITLE"));
+    realtime_tool("rt-test", "tool-test");
+    let mut action = ActionGuard::begin("type", Default::default(), Default::default());
+    action.executing();
+    action.delivered();
+    realtime_verification(true, 0);
+    session.finish(Phase::Done, None);
+    let history = read_history(&root, None, 10).unwrap();
+    let events = history["calls"][0]["events"].as_array().unwrap();
+    let link = &events[1];
+    assert_eq!(link["event"], "realtime_tool");
+    assert_eq!(link["data"]["session_id"], "rt-test");
+    assert_eq!(link["data"]["tool_call_id"], "tool-test");
+    let delivered = &events[4];
+    let verified = &events[5];
+    assert_eq!(delivered["data"]["phase"], "delivered");
+    assert_eq!(verified["event"], "verification");
+    assert_eq!(verified["data"]["verified"], true);
+    assert_eq!(
+        delivered["data"]["action_id"],
+        verified["data"]["action_id"]
+    );
+    let phase_time = |event: &Value| event["data"]["call_elapsed_ms"].as_u64().unwrap();
+    assert!(phase_time(link) <= phase_time(delivered));
+    assert!(phase_time(delivered) <= phase_time(verified));
+    assert!(!history.to_string().contains("PRIVATE"));
+    drop(action);
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reports_are_validated_and_revisions_do_not_overwrite() {
     let root = root();
     std::fs::create_dir_all(&root).unwrap();

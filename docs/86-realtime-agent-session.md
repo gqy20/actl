@@ -118,6 +118,10 @@ verify
 关闭复用 `WM_CLOSE` 和窗口消失核验。遇到已存在的前台弹窗或关窗后的保存提示，
 工具返回 `NEEDS_REVIEW`，会话说明应用正在等待用户决定，保留原生弹窗供用户处理。
 
+Windows 设置及显示、声音、蓝牙子页使用固定的 `ms-settings:` 入口，通过受监督的
+`actl launch` 交给系统 Explorer。运行时按已知名称映射入口，跳过应用搜索和菜单遍历。
+模型仍只能提交应用名称。启动返回已请求，后续操作继续核对活跃窗口和目标页面。
+
 `actl_inspect_window` 读取一个前台窗口的精简控件树、物理矩形和显示器列表。
 `actl_interact` 消耗一次观察，串行执行最多四个步骤，逐步复核前台窗口、进程和几何，
 遇到错误或人工输入让行时停止余下步骤。控件点击、语义滚动和导航键均绑定快照 ref。
@@ -138,12 +142,22 @@ verify
 
 ## 8. 第三阶段媒体输入与闭环测试
 
+普通会话以执行为主，模型使用纯文字输出。状态条旁的浮窗不抢焦点，显示麦克风转写、
+模型短文本和 ACTL 动作进度。实时转写只写入显示快照，不进入会话审计。
+麦克风、屏幕共享和操作暂停分别控制。暂停和接管停止待执行动作，但采集按各自开关继续。
+只有静音关闭麦克风，结束会话关闭全部采集。
+
+客户端在短静音或连续约 2.5 秒后提交音频片段，下一片段继续采集。
+普通语音补充不会自动取消动作；明确的语音停止指令暂停执行，已送达动作保留原有核验语义。
+只读工具也在后台执行，语音提交与下一次模型响应通过同一会话串行调度。
+窗口清单只回传有限数量可用窗口，模型返回的 token 用量按会话累计。
+
 `actl-realtime` 提供同步媒体事件发送接口。`input_audio_buffer.append` 接收
 16 kHz、16-bit PCM 字节并进行 Base64 编码。`input_image_buffer.append` 接收
 JPEG 屏幕帧，限制原始帧不超过 190 KiB。`input_audio_buffer.commit` 在手动
 模式下提交当前音频和图像缓冲。
 
-`session.update` 声明 PCM 输入、24 kHz PCM 输出和紧凑视频表示。屏幕帧必须
+`session.update` 声明 PCM 输入、纯文字输出和紧凑视频表示。屏幕帧必须
 先有一段音频输入，随后与音频一起提交。运行时对屏幕帧执行内容指纹门控和最小
 间隔门控，并用有界滚动窗口暂存帧。一个语音 turn 最多提交
 `ACTL_REALTIME_CONTEXT_FRAMES` 帧，默认只提交最新帧，避免采集线程的帧 backlog
@@ -161,47 +175,39 @@ JPEG 屏幕帧，限制原始帧不超过 190 KiB。`input_audio_buffer.commit` 
 屏幕共享默认关闭，可在详情页单独开启。
 
 状态条显示会话阶段并提供暂停与继续。详情页同时提供停止、屏幕共享、字幕和诊断。
-暂停关闭本地采集和播放，继续重新打开设备。停止释放采集和播放后关闭会话，终止快照不会阻止重新启动。
-界面通过带会话 ID 的 `realtime-control.json` 发送这些命令，后台只接受属于当前会话的请求。
-本地 `realtime.json` 保留最近一段用于显示的字幕，无原始音频或屏幕帧。字幕在停止时清除，事件审计仅保留事件类型与指标。
-语音输出通过本地 `ffplay` 播放，播放器不可用时保留字幕。运行时检测到新的语音输入时可中断播放和正在生成的模型回答。
+暂停和接管会停止执行，麦克风与屏幕共享各自维持当前开关。停止后释放采集资源，可直接启动新会话。
+界面通过带会话 ID 的 `realtime-control.json` 发送控制请求，后台只处理当前会话的请求。
+`realtime.json` 保留显示用字幕和近期审计摘要，结束会话时清除字幕。
 
 ## 10. 真实媒体采集与会话审计
 
-启用真实媒体采集时运行 `actl-realtime --capture-media`。运行时通过本机
-`ffmpeg` 的 DirectShow 音频输入和 GDI 桌面输入采集 16 kHz 单声道 PCM 与
-每秒一帧的 JPEG，屏幕帧最长边下采样到 1280。音频设备可用
-`ACTL_REALTIME_AUDIO_DEVICE` 指定，未指定时
-从 DirectShow 设备清单选择第一个音频设备。该开关需要用户显式启动，避免
-后台进程意外打开麦克风或持续读取桌面。每次屏幕采集都会记录 stdout 字节数、JPEG
-校验、退出码、stderr 和错误文本，采集失败会被标记为 rejected，不伪造成功状态。
+`actl-realtime --capture-media` 通过 FFmpeg 的 DirectShow 和 GDI 输入采集音频与桌面。
+麦克风以 20 ms 为一块持续读入 16 kHz 单声道 PCM。队列满时丢弃新块并记录其序号区间。
+屏幕帧下采样到 1280 像素宽，通过变化与间隔门控后暂存。可用
+`ACTL_REALTIME_AUDIO_DEVICE` 指定麦克风，用 `ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS` 调整帧门控间隔。
+文本请求为共享画面预热一小段静音 PCM，再提交视觉缓冲。语音路径在静音或 2.5 秒分段边界刷新屏幕帧。
 
-麦克风以单个持续运行的 FFmpeg 进程输出 PCM，运行时以 20 ms 音频块读取。
-输入队列有上限，接收端繁忙时丢弃超出队列的块。暂停或停止会终止采集进程。
-界面在等待会话控制确认期间显示「正在暂停」等请求状态，已暂停等完成态由运行时发布。
+`realtime-events.jsonl` 按 `session_id` 筛选、按 `seq` 排序即可还原一轮会话。`timestamp_ms` 用于跨日志对齐，
+`elapsed_ms` 为单调会话时钟。新版记录使用 `schema_version=2`，读旧日志时允许新字段缺省。
 
-每个会话还会写入 `realtime-events.jsonl`。记录包含会话 ID、递增序号、毫秒
-时间戳、事件类别、状态、延迟和模型返回的 input/output/total token。服务端 error 事件会记录
-错误码和脱敏消息。屏幕媒体还记录
-帧大小、门控接受次数和实际提交次数。日志只保留
-脱敏摘要，原始音频、截图、密钥、完整提示词和完整模型输出不落盘。
-`ACTL_TRACE=1` 或 `ACTL_TRACE_FILE` 会额外输出 realtime 事件调试打点，仍只走
-stderr 或指定文件，不污染 actl stdout JSON envelope。详情面板同时显示 token
-用量和会话运行时长。`latency_ms` 表示单次 response 从请求发出到
-`response.done` 的耗时，`elapsed_ms` 表示整个会话运行时长，两者不混用。
-文本请求会先发送一小段静音 PCM 预热音频缓冲，随后刷新已接受的屏幕帧并 commit，最后发送
-`response.create`。这是 Qwen 图像缓冲的协议要求。语音请求则在音频提交前刷新屏幕帧。
-屏幕帧只作为视觉输入发送，文本路径的静音音频仅用于满足图像缓冲的协议 commit。
-真实音频使用简单能量门，记录 `audio_vad started/stopped`，检测到连续语音后在静音边界
-提交音频并发送 `response.create`，同时记录 `audio_buffer committed`，避免每秒屏幕帧触发一次新的模型响应。可以用
-`ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS` 调整帧门控间隔。
+| 事件 | 查什么 |
+| --- | --- |
+| `audio_buffer`、`audio_capture`、`audio_coverage` | 提交原因 `silence` 或 `max_duration`、片段首尾块号、采集与发送量、队列峰值、最长等待、丢弃块区间。块号从 1 递增，每个区间首尾均包含。丢块区间携带采集时钟上的首尾时间。静音和会话收尾单独记下丢弃的排队块及未提交的发送量。 |
+| `transcription`、`response_request`、`first_response`、`response` | 用 `segment_id`、服务端 `item_id`、本地 `request_id` 和 `response_id` 核对分段、首个转写、首个模型输出和响应结束。已发提交按服务端确认顺序关联。未确认的段没有服务端关联，无法对齐时保留缺口。 |
+| `tool_call`、`tool_result` | 用 `tool_call_id` 核对入队、派发、取消请求、观察、送达、已验证、不确定或失败。记录提交到工具请求、派发到收尾、取消到收尾、回包字节和集合条目数。续跑响应保留来源工具 ID。 |
+| `response_usage` | 按响应保留输入、输出和总 token，记录服务端实际返回的文本、音频、图片、缓存等数字分项。耗时字段与 token 分开读取。 |
+| `screen_coverage`、`session` | 记录画面采集、门控接受和实际提交次数，以及整场模型事件汇总和审计写入失败数。 |
 
-function call 分为快速执行和深度核验两条策略。默认的 `fast` 路径立即派发只读
-actl 并回传结果，设置 `ACTL_REALTIME_EXECUTION_MODE=deep` 后会在回传前检查
-actl 成功信封和工具类型，作为深度核验扩展点。两条路径共享同一 allowlist，
-深度模式不会放宽工具权限。
+需要核对“刚才点下去了没有”时，在 `history/<call_id>.jsonl` 用 `realtime_tool` 事件的会话 ID、工具 ID
+和子进程 PID 对应原生调用。原生日志中的 `action` 记录 `executing`、`delivered` 或部分送达等阶段。
+用同一原生调用的 `call_elapsed_ms` 比较派发与送达。输入回读还会记录 `verification`，
+跨屏移动的核验耗时记在工具步骤中。只有存在核验证据时才记为已验证。应用未提供可核验结果时，
+工具结果可以停在送达或结果不确定。
 
-延迟和 token 记录可用 `summarize_usage` 汇总 `response_usage` 审计行。仓库测试
-用最近一次 1,335/35,466 input token 的基线与有界窗口样本做回归对比，断言有界
-上下文同时降低总延迟和输入 token。
+默认日志保留关键事件，文字增量和成功采集的单帧明细按需用 `ACTL_REALTIME_AUDIT_VERBOSE=1` 打开。
+详细模式仍只记录脱敏元数据。原始音频、截图、转写、工具参数、工具回包内容和密钥仅按各自运行路径使用，
+会话审计不保存它们。日志写入失败时，诊断页显示未保存记录数和近期时间线。写入恢复后继续记录，序号可定位缺口。
+`ACTL_TRACE=1` 或 `ACTL_TRACE_FILE` 仍可输出事件调试打点。
 
+`ACTL_REALTIME_EXECUTION_MODE=deep` 在回传前额外检查只读工具信封。两种模式共用同一工具权限。
+`summarize_usage` 可聚合 `response_usage` 行，真实成本按服务端实际用量与计费项计算。

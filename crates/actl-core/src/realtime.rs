@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 pub const REALTIME_EVENT_SCHEMA_VERSION: u32 = 1;
 pub const REALTIME_DISPLAY_SCHEMA_VERSION: u32 = 1;
-pub const REALTIME_AUDIT_SCHEMA_VERSION: u32 = 1;
+pub const REALTIME_AUDIT_SCHEMA_VERSION: u32 = 2;
+pub const REALTIME_TOOL_CALL_ENV: &str = "ACTL_REALTIME_TOOL_CALL";
+pub const REALTIME_SESSION_ENV: &str = "ACTL_REALTIME_SESSION_ID";
 pub const WINDOW_SESSION_ENV: &str = "ACTL_REALTIME_WINDOW_SESSION";
 
 pub fn window_action_task(session: &str) -> String {
@@ -89,6 +91,14 @@ pub struct RealtimeDisplayState {
     pub feedback: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub caption: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub live_transcript: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_transcript: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_enabled: Option<bool>,
     pub seq: u64,
@@ -101,6 +111,10 @@ pub struct RealtimeDisplayState {
     pub total_tokens: u64,
     #[serde(default)]
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub audit_write_failures: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_timeline: Vec<String>,
 }
 
 impl RealtimeDisplayState {
@@ -129,6 +143,12 @@ pub struct RealtimeAuditRecord {
     pub total_tokens: u64,
     #[serde(default)]
     pub latency_ms: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub links: serde_json::Value,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub data: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -153,15 +173,12 @@ impl SignalPaths {
         self.dir.join("realtime-events.jsonl")
     }
 
-    pub fn append_realtime_audit(&self, record: &RealtimeAuditRecord) -> std::io::Result<()> {
-        use std::io::Write;
+    pub fn open_realtime_audit(&self) -> std::io::Result<std::fs::File> {
         std::fs::create_dir_all(&self.dir)?;
-        let mut file = std::fs::OpenOptions::new()
+        std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.realtime_audit_file())?;
-        serde_json::to_writer(&mut file, record)?;
-        file.write_all(b"\n")
+            .open(self.realtime_audit_file())
     }
 
     pub fn read_realtime(&self) -> Option<RealtimeDisplayState> {
@@ -387,6 +404,10 @@ mod tests {
             actl_result: "ok".into(),
             feedback: String::new(),
             caption: String::new(),
+            live_transcript: String::new(),
+            last_transcript: String::new(),
+            activity: Vec::new(),
+            mic_enabled: None,
             screen_enabled: None,
             seq: 1,
             updated_ms: unix_ms(),
@@ -394,6 +415,8 @@ mod tests {
             output_tokens: 0,
             total_tokens: 0,
             elapsed_ms: 0,
+            audit_write_failures: 0,
+            audit_timeline: Vec::new(),
         };
         paths
             .write_realtime(&state)

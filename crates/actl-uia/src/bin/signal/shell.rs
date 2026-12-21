@@ -231,7 +231,7 @@ unsafe fn tick(hwnd: HWND) {
     }
     let paths = SignalPaths::default();
     let now = unix_ms();
-    super::controls::reap_realtime_child(&paths);
+    super::controls::refresh_live(hwnd, &paths);
     let (states, fallback_flow) = call_snapshot();
     let stop = stop_timestamp(&paths);
     let mut v = model::view(&states, now, stop, actl_uia::display_support::input_busy());

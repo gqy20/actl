@@ -207,6 +207,19 @@ fn main() {
         task,
     );
 
+    if let (Ok(session_id), Ok(tool_call_id)) = (
+        std::env::var(actl_core::realtime::REALTIME_SESSION_ENV),
+        std::env::var(actl_core::realtime::REALTIME_TOOL_CALL_ENV),
+    ) && [&session_id, &tool_call_id].into_iter().all(|id| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
+    }) {
+        actl_core::signal_session::realtime_tool(&session_id, &tool_call_id);
+    }
+
     let result = dispatch(&cli.command);
 
     let duration_ms = started.elapsed().as_millis() as u64;

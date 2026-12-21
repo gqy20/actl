@@ -4,13 +4,15 @@ use crate::activity::{ActionPhase, ActionState, ActionTarget, InputEffects};
 use crate::state::{Phase, SessionState, SignalPaths, unix_ms};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, Weak, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Publisher {
     paths: SignalPaths,
     state: SessionState,
     journal: Option<crate::history::Journal>,
     task: Option<String>,
+    started: Instant,
+    realtime: bool,
     /// 静默探测(ACTL_SILENT_PROBE):不写调用状态,不闪横条。
     silent: bool,
 }
@@ -23,7 +25,11 @@ impl Publisher {
     fn action_event(&mut self) {
         if let Some(a) = &self.state.action {
             // Window titles, selectors, text and clipboard contents are deliberately omitted.
-            let data = serde_json::json!({"action_id":a.id,"kind":a.kind,"phase":a.phase,"effects":a.effects});
+            let mut data = serde_json::json!({"action_id":a.id,"kind":a.kind,"phase":a.phase,"effects":a.effects});
+            if self.realtime {
+                data["call_elapsed_ms"] =
+                    serde_json::json!(self.started.elapsed().as_millis() as u64);
+            }
             self.event("action", data);
         }
     }
@@ -71,6 +77,8 @@ impl SignalSession {
                     ),
                     journal: None,
                     task,
+                    started: Instant::now(),
+                    realtime: false,
                     silent: true,
                 })),
                 stop,
@@ -111,6 +119,8 @@ impl SignalSession {
             state,
             journal,
             task,
+            started: Instant::now(),
+            realtime: false,
             silent: false,
         }));
         CURRENT.with(|c| *c.borrow_mut() = Arc::downgrade(&publisher));
@@ -151,6 +161,9 @@ impl SignalSession {
             let elapsed = unix_ms().saturating_sub(p.state.started_ms);
             let mut data =
                 serde_json::json!({"phase":phase,"error_code":error,"duration_ms":elapsed});
+            if p.realtime {
+                data["call_elapsed_ms"] = serde_json::json!(p.started.elapsed().as_millis() as u64);
+            }
             if let Some(flow) = &p.state.workflow {
                 data["workflow_status"] = serde_json::json!(flow.status);
                 data["workflow_completed"] = serde_json::json!(flow.status == "completed");
@@ -220,6 +233,36 @@ pub fn flow_event(event: &str, data: serde_json::Value) {
         && let Ok(mut p) = shared.lock()
     {
         p.event(event, data);
+    }
+}
+
+/// Associates native journal phases with a realtime tool call, without changing authorization.
+pub fn realtime_tool(session_id: &str, tool_call_id: &str) {
+    if let Some(shared) = CURRENT.with(|c| c.borrow().upgrade())
+        && let Ok(mut p) = shared.lock()
+    {
+        p.realtime = true;
+        let elapsed = p.started.elapsed().as_millis() as u64;
+        p.event(
+            "realtime_tool",
+            serde_json::json!({"session_id":session_id,
+            "tool_call_id":tool_call_id,"pid":std::process::id(),"call_elapsed_ms":elapsed}),
+        );
+    }
+}
+
+pub fn realtime_verification(verified: bool, verification_ms: u64) {
+    if let Some(shared) = CURRENT.with(|c| c.borrow().upgrade())
+        && let Ok(mut p) = shared.lock()
+        && p.realtime
+    {
+        let elapsed = p.started.elapsed().as_millis() as u64;
+        let action_id = p.state.action.as_ref().map(|action| action.id);
+        p.event(
+            "verification",
+            serde_json::json!({"action_id":action_id,"verified":verified,
+            "verification_ms":verification_ms,"call_elapsed_ms":elapsed}),
+        );
     }
 }
 

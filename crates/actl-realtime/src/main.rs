@@ -56,46 +56,52 @@ fn run() -> Result<serde_json::Value, String> {
         notepad.is_some(),
         window_session.as_ref().map(WindowSession::id),
     )?;
-    set_read_timeout(&mut socket, std::time::Duration::from_millis(50))?;
     let base = json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null)});
     if connect_only {
         display.publish("done", "连接测试完成", "", "", "");
         display.finish("completed", "mode=connect_only");
         return Ok(base);
     }
-    let capture_enabled = std::env::args().any(|arg| arg == "--capture-media");
-    let mut media = if capture_enabled {
-        Some(spawn_media(
-            !std::env::args().any(|arg| arg == "--mic-only"),
-        )?)
-    } else {
-        None
-    };
-    if let Ok(text) = std::env::var("ACTL_REALTIME_TEXT")
-        && !text.trim().is_empty()
-    {
-        if let Some(media) = media.as_mut() {
-            send_text_with_media(&mut socket, &text, media, &mut display)?;
+    let mut phase = "socket_timeout";
+    let outcome = (|| {
+        set_read_timeout(&mut socket, std::time::Duration::from_millis(50))?;
+        phase = "media_start";
+        let mut media = if std::env::args().any(|arg| arg == "--capture-media") {
+            Some(spawn_media(
+                !std::env::args().any(|arg| arg == "--mic-only"),
+            )?)
         } else {
-            actl_realtime::send_text(&mut socket, &text)?;
+            None
+        };
+        phase = "initial_input";
+        if let Ok(text) = std::env::var("ACTL_REALTIME_TEXT")
+            && !text.trim().is_empty()
+        {
+            if let Some(media) = media.as_mut() {
+                send_text_with_media(&mut socket, &text, media, &mut display)?;
+            } else {
+                actl_realtime::send_text(&mut socket, &text)?;
+            }
+            display.mark_request();
         }
-        display.mark_request();
-    }
-    let handled = match serve_session(
-        &mut socket,
-        std::env::var("ACTL_BIN").ok().as_deref(),
-        Some(&mut display),
-        media,
-        notepad,
-        window_session,
-    ) {
+        phase = "session";
+        serve_session(
+            &mut socket,
+            std::env::var("ACTL_BIN").ok().as_deref(),
+            Some(&mut display),
+            media,
+            notepad,
+            window_session,
+        )
+    })();
+    let handled = match outcome {
         Ok(handled) => {
             display.finish("completed", &format!("function_calls_handled={handled}"));
             handled
         }
         Err(error) => {
             display.fail();
-            display.finish("failed", &error);
+            display.finish("failed", &format!("phase={phase}"));
             return Err(error);
         }
     };

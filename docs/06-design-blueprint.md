@@ -1382,7 +1382,11 @@ Realtime Agent Session 是本机长连接桌面协作运行时，主循环是“
 
 第一阶段只开放 `snapshot`、`find`、`screenshot`、`get`、`front-report`、`click`、`type`、`verify` 的 function call。模型不能调用 shell、任意文件系统操作、任意坐标注入或绕过 UIA/授权护栏的内部函数。提示词使用版本化 YAML，运行记录模型和提示词内容摘要，密钥只从独立环境变量读取。实现契约见 [86](86-realtime-agent-session.md)。
 
-Realtime 的用户可见快照写入信号目录 `realtime.json`，由现有 `actl-signal` 状态条和详情面板拉取。快照只包含会话状态、当前阶段、function call 名称、actl 结果摘要、反馈文案、token usage 和运行时长。暂停、接管、继续和停止写入带 `session_id` 的 `realtime-control.json`，运行时只接受当前会话控制；停止同时推进现有停止代次。显式使用 `actl-realtime --capture-media` 时，运行时通过 ffmpeg DirectShow/GDI 采集麦克风 PCM 和桌面 JPEG，并按节流周期提交到同一会话。每个会话的脱敏事件记录写入 `realtime-events.jsonl`，包含时间戳、序号、事件类别、延迟和 token usage，原始媒体、密钥和完整提示词不落盘。
+实时 `actl_open_app` 识别 Windows 设置及显示、声音、蓝牙子页的固定名称，依现有桌面授权与动作预告调用 `actl launch`。子页由运行时映射成对应的 `ms-settings:` URI，模型的工具参数仍是应用名称。启动成功仅表示已提交启动动作，窗口或页面就绪由后续观察核对。
+
+Realtime 的用户可见快照写入信号目录 `realtime.json`，由 `actl-signal` 状态条和详情面板读取。快照包含会话状态、当前阶段、工具与结果摘要、字幕、token 用量、运行时长、审计写入失败数和近期事件。暂停、接管、继续和停止写入带 `session_id` 的 `realtime-control.json`，运行时只接受当前会话控制。显式使用 `actl-realtime --capture-media` 时采集麦克风 PCM 和桌面 JPEG；暂停执行时各采集开关维持当前状态。
+
+脱敏会话审计写入 `realtime-events.jsonl`。版本 2 的信封保留旧字段，新增单调 `elapsed_ms`、关联字段 `links` 和结构化指标 `data`。按 `session_id`、`seq` 重建事件顺序，通过语音段、服务端对象、模型请求和工具的 ID 跨阶段关联；本地 ACTL 调用的原生日志通过 `realtime_tool` 关联。高频事件默认汇总，原始媒体、转写、工具内容、密钥和完整提示词不进入会话审计。事件字段和排查方式见 [实时会话审计](86-realtime-agent-session.md#10-真实媒体采集与会话审计)。
 
 ## 7.9 探索模式与决策卡
 

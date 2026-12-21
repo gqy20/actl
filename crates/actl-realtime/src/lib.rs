@@ -15,10 +15,12 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket, client_tls_with_config, stream::MaybeTlsStream};
 
+mod audio;
+mod audit;
+mod intake;
 mod interaction;
 mod media;
 mod notepad;
-mod playback;
 mod window_actions;
 pub use media::{MediaCapture, spawn_media, spawn_media_capture};
 use media::{MediaDiagnostic, ScreenCaptureResult};
@@ -41,18 +43,10 @@ pub struct RealtimeDisplayPublisher {
     paths: actl_core::state::SignalPaths,
     state: actl_core::realtime::RealtimeDisplayState,
     started_ms: u64,
-    audit_seq: u64,
-    request_started_ms: Option<u64>,
-    response_started_ms: Option<u64>,
+    audit: audit::Audit,
 }
 
-#[derive(Default)]
-struct AuditMetrics {
-    input_tokens: u64,
-    output_tokens: u64,
-    total_tokens: u64,
-    latency_ms: u64,
-}
+use audit::AuditMetrics;
 
 impl RealtimeDisplayPublisher {
     fn new(title: &str) -> Self {
@@ -69,6 +63,10 @@ impl RealtimeDisplayPublisher {
                 actl_result: String::new(),
                 feedback: String::new(),
                 caption: String::new(),
+                live_transcript: String::new(),
+                last_transcript: String::new(),
+                activity: Vec::new(),
+                mic_enabled: None,
                 screen_enabled: None,
                 seq: 0,
                 updated_ms: 0,
@@ -76,16 +74,31 @@ impl RealtimeDisplayPublisher {
                 output_tokens: 0,
                 total_tokens: 0,
                 elapsed_ms: 0,
+                audit_write_failures: 0,
+                audit_timeline: Vec::new(),
             },
             started_ms,
-            audit_seq: 0,
-            request_started_ms: None,
-            response_started_ms: None,
+            audit: audit::Audit::default(),
         }
     }
 
     pub fn session_id(&self) -> &str {
         &self.state.session_id
+    }
+
+    fn note_activity(&mut self, line: &str) {
+        if self
+            .state
+            .activity
+            .last()
+            .is_some_and(|previous| previous == line)
+        {
+            return;
+        }
+        if self.state.activity.len() >= 4 {
+            self.state.activity.remove(0);
+        }
+        self.state.activity.push(line.into());
     }
 
     pub fn publish(
@@ -107,120 +120,26 @@ impl RealtimeDisplayPublisher {
         if let Err(error) = self.paths.write_realtime(&self.state) {
             eprintln!("[actl-realtime] realtime display state unavailable: {error}");
         }
-        let detail = format!(
-            "stage={stage};function_call={function_call};actl_result={}",
-            summarize_actl_result(actl_result)
-        );
-        self.audit(status, "display", Some(&detail), AuditMetrics::default());
-    }
-
-    fn audit(&mut self, status: &str, kind: &str, detail: Option<&str>, metrics: AuditMetrics) {
-        self.audit_seq = self.audit_seq.saturating_add(1);
-        let record = actl_core::realtime::RealtimeAuditRecord {
-            schema_version: actl_core::realtime::REALTIME_AUDIT_SCHEMA_VERSION,
-            session_id: self.state.session_id.clone(),
-            seq: self.audit_seq,
-            timestamp_ms: actl_core::state::unix_ms(),
-            kind: kind.to_string(),
-            status: status.to_string(),
-            detail: detail.map(str::to_string),
-            input_tokens: metrics.input_tokens,
-            output_tokens: metrics.output_tokens,
-            total_tokens: metrics.total_tokens,
-            latency_ms: metrics.latency_ms,
-        };
-        if let Err(error) = self.paths.append_realtime_audit(&record) {
-            eprintln!("[actl-realtime] realtime audit unavailable: {error}");
-        }
-        actl_core::trace::detail(
-            "realtime.event",
-            &serde_json::json!({"seq": record.seq, "kind": record.kind, "status": record.status, "latency_ms": record.latency_ms, "input_tokens": record.input_tokens, "output_tokens": record.output_tokens, "total_tokens": record.total_tokens}),
-        );
-    }
-
-    fn publish_usage(&mut self, usage: &Value) {
-        let input = usage
-            .get("input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let output = usage
-            .get("output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let total = usage
-            .get("total_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(input.saturating_add(output));
-        self.state.input_tokens = input;
-        self.state.output_tokens = output;
-        self.state.total_tokens = total;
-        self.state.seq = self.state.seq.saturating_add(1);
-        self.state.updated_ms = actl_core::state::unix_ms();
-        self.state.elapsed_ms = self.state.updated_ms.saturating_sub(self.started_ms);
-        let response_latency = self
-            .response_started_ms
-            .map(|started| self.state.updated_ms.saturating_sub(started))
-            .unwrap_or(self.state.elapsed_ms);
-        if let Err(error) = self.paths.write_realtime(&self.state) {
-            eprintln!("[actl-realtime] realtime usage state unavailable: {error}");
-        }
-        self.audit(
-            "ok",
-            "response_usage",
+        self.record(
+            "display",
+            status,
+            Value::Null,
+            json!({
+                "stage":stage,
+                "tool":audit::identifier(Some(function_call)),
+                "actl_result":summarize_actl_result(actl_result)
+            }),
             None,
-            AuditMetrics {
-                input_tokens: input,
-                output_tokens: output,
-                total_tokens: total,
-                latency_ms: response_latency,
-            },
-        );
-    }
-
-    fn publish_event(&mut self, event: &Value) {
-        let kind = event
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        if kind == "response.created" {
-            self.response_started_ms = self
-                .request_started_ms
-                .or(Some(actl_core::state::unix_ms()));
-        }
-        let detail = if kind == "error" {
-            let code = event
-                .get("error")
-                .and_then(|error| error.get("code"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            let message = event
-                .get("error")
-                .and_then(|error| error.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            format!("code={code};message={message}")
-        } else {
-            kind.to_string()
-        };
-        self.audit(
-            "received",
-            "model_event",
-            Some(&detail),
             AuditMetrics::default(),
         );
     }
 
-    pub fn mark_request(&mut self) {
-        self.request_started_ms = Some(actl_core::state::unix_ms());
-    }
-
-    pub fn finish(&mut self, status: &str, detail: &str) {
-        self.audit(status, "session", Some(detail), AuditMetrics::default());
-    }
-
     pub fn fail(&mut self) {
         self.state.caption.clear();
+        self.state.live_transcript.clear();
+        self.state.last_transcript.clear();
         self.state.screen_enabled = None;
+        self.state.mic_enabled = None;
         self.publish(
             "failed",
             "连接已中断",
@@ -245,13 +164,16 @@ impl RealtimeDisplayPublisher {
 
     fn audit_media_diagnostics(&mut self, diagnostics: &Receiver<MediaDiagnostic>) {
         while let Ok(diagnostic) = diagnostics.try_recv() {
-            self.audit(
-                diagnostic.status,
-                diagnostic.kind,
-                Some(&diagnostic.detail),
-                AuditMetrics::default(),
-            );
-            if diagnostic.kind == "audio_capture"
+            if diagnostic.kind != "screen_capture" || self.audit.verbose {
+                self.audit(
+                    diagnostic.status,
+                    diagnostic.kind,
+                    Some(&diagnostic.detail),
+                    AuditMetrics::default(),
+                );
+            }
+            if self.state.is_active()
+                && diagnostic.kind == "audio_capture"
                 && matches!(diagnostic.status, "failed" | "stopped")
             {
                 self.publish(
@@ -270,22 +192,17 @@ fn summarize_actl_result(value: &str) -> String {
     if value.is_empty() {
         return "none".to_string();
     }
-    let Ok(json) = serde_json::from_str::<Value>(value) else {
+    let Ok(result) = serde_json::from_str::<Value>(value) else {
         return "invalid_json".to_string();
     };
-    if json.get("ok").and_then(Value::as_bool) == Some(true) {
-        let command = json
-            .get("command")
-            .and_then(Value::as_str)
-            .unwrap_or("actl");
-        return format!("ok:{command}");
+    if result["ok"] == true {
+        return format!(
+            "ok:{}",
+            audit::identifier(result["command"].as_str()).unwrap_or("actl")
+        );
     }
-    let code = json
-        .get("error")
-        .and_then(|error| error.get("code"))
-        .and_then(Value::as_str)
-        .unwrap_or("ACTL_FAILED");
-    format!("error:{code}")
+    let code = result["code"].as_str().or(result["error"]["code"].as_str());
+    format!("error:{}", audit::identifier(code).unwrap_or("ACTL_FAILED"))
 }
 
 fn redact_url(value: &str) -> String {
@@ -604,33 +521,20 @@ fn open_qwen(
             message
         })?;
     display.audit("ok", "websocket_handshake", None, AuditMetrics::default());
-    let created = read_json(&mut socket).inspect_err(|error| {
-        display.audit(
-            "failed",
-            "session_created",
-            Some(error),
-            AuditMetrics::default(),
-        );
+    let created = read_json(&mut socket).inspect_err(|_| {
+        display.audit("failed", "session_created", None, AuditMetrics::default());
     })?;
     if created.get("type").and_then(Value::as_str) == Some("error") {
-        let message = format!("realtime server error: {}", created);
-        display.audit(
-            "failed",
-            "session_created",
-            Some(&message),
-            AuditMetrics::default(),
-        );
+        let code = audit::identifier(created["error"]["code"].as_str()).unwrap_or("UNKNOWN");
+        let message = format!("realtime server error: {code}");
+        display.publish_event(&created);
+        display.audit("failed", "session_created", None, AuditMetrics::default());
         return Err(message);
     }
     let prompt = actl_flow::realtime_prompt::load(std::path::Path::new(&config.prompt_path))
         .map_err(|e| {
             let message = format!("prompt load failed: {e}");
-            display.audit(
-                "failed",
-                "prompt_load",
-                Some(&message),
-                AuditMetrics::default(),
-            );
+            display.audit("failed", "prompt_load", None, AuditMetrics::default());
             message
         })?;
     display.audit(
@@ -639,11 +543,11 @@ fn open_qwen(
         Some(&format!("path={}", config.prompt_path)),
         AuditMetrics::default(),
     );
-    let mut session = session_update(config, &prompt).inspect_err(|error| {
+    let mut session = session_update(config, &prompt).inspect_err(|_| {
         display.audit(
             "failed",
             "session_update_build",
-            Some(error),
+            None,
             AuditMetrics::default(),
         );
     })?;
@@ -658,31 +562,18 @@ fn open_qwen(
         .send(Message::Text(session.to_string().into()))
         .map_err(|e| {
             let message = format!("session.update send failed: {e}");
-            display.audit(
-                "failed",
-                "session_update",
-                Some(&message),
-                AuditMetrics::default(),
-            );
+            display.audit("failed", "session_update", None, AuditMetrics::default());
             message
         })?;
     display.audit("sent", "session_update", None, AuditMetrics::default());
-    let updated = read_json(&mut socket).inspect_err(|error| {
-        display.audit(
-            "failed",
-            "session_update",
-            Some(error),
-            AuditMetrics::default(),
-        );
+    let updated = read_json(&mut socket).inspect_err(|_| {
+        display.audit("failed", "session_update", None, AuditMetrics::default());
     })?;
     if updated.get("type").and_then(Value::as_str) == Some("error") {
-        let message = format!("session.update rejected: {}", updated);
-        display.audit(
-            "failed",
-            "session_update",
-            Some(&message),
-            AuditMetrics::default(),
-        );
+        let code = audit::identifier(updated["error"]["code"].as_str()).unwrap_or("UNKNOWN");
+        let message = format!("session.update rejected: {code}");
+        display.publish_event(&updated);
+        display.audit("failed", "session_update", None, AuditMetrics::default());
         return Err(message);
     }
     display.audit(
@@ -704,37 +595,17 @@ pub use session::{
 fn process_screen_capture(
     result: ScreenCaptureResult,
     gate: &mut ScreenFrameGate,
-    mut display: Option<&mut RealtimeDisplayPublisher>,
+    display: Option<&mut RealtimeDisplayPublisher>,
 ) -> Option<Vec<u8>> {
     let valid_jpeg = image_append_event(&result.jpeg).is_ok();
-    let detail = format!(
-        "bytes={};jpeg_valid={};exit_code={};stderr={};error={}",
-        result.jpeg.len(),
-        valid_jpeg,
-        result
-            .exit_code
-            .map_or_else(|| "none".to_string(), |code| code.to_string()),
-        result.stderr.replace(['\r', '\n'], " "),
-        result.error.as_deref().unwrap_or("")
-    );
-    if let Some(display) = display.as_deref_mut() {
-        display.audit(
-            if valid_jpeg { "captured" } else { "rejected" },
-            "screen_capture",
-            Some(&detail),
-            AuditMetrics::default(),
-        );
+    if let Some(display) = display.filter(|d| !valid_jpeg || d.audit.verbose) {
+        display.record("screen_capture", if valid_jpeg { "captured" } else { "rejected" },
+            Value::Null, json!({"bytes":result.jpeg.len(), "exit_code":result.exit_code,
+                "gdi_access_denied":result.stderr.contains("error 5"),"capture_error":result.error.is_some(),
+                "capture_ms":audit::ms(result.started)}), None, AuditMetrics::default());
     }
     if !valid_jpeg || !gate.accept(&result.jpeg, actl_core::state::unix_ms()) {
         return None;
-    }
-    if let Some(display) = display {
-        display.audit(
-            "accepted",
-            "screen_frame",
-            Some(&format!("bytes={}", result.jpeg.len())),
-            AuditMetrics::default(),
-        );
     }
     Some(result.jpeg)
 }
@@ -875,7 +746,13 @@ pub fn send_text_with_media<S: Read + Write>(
         }
     }
     if image_submitted {
-        commit_input(socket)?;
+        let commit_id = commit_input(socket)?;
+        display.commit_audit(
+            commit_id,
+            "text_screen",
+            json!({"synthetic_audio_chunks":1}),
+            false,
+        );
         display.audit(
             "committed",
             "screen_frame",
@@ -902,10 +779,16 @@ pub fn send_screen_frame<S: Read + Write>(
         .map_err(|e| format!("screen frame send failed: {e}"))
 }
 
-pub fn commit_input<S: Read + Write>(socket: &mut WebSocket<S>) -> Result<(), String> {
+fn commit_input<S: Read + Write>(socket: &mut WebSocket<S>) -> Result<String, String> {
+    let event = input_commit_event();
+    let commit_id = event["event_id"]
+        .as_str()
+        .ok_or("missing local commit event ID")?
+        .to_owned();
     socket
-        .send(Message::Text(input_commit_event().to_string().into()))
-        .map_err(|e| format!("input commit send failed: {e}"))
+        .send(Message::Text(event.to_string().into()))
+        .map_err(|e| format!("input commit send failed: {e}"))?;
+    Ok(commit_id)
 }
 
 fn is_jpeg(bytes: &[u8]) -> bool {
@@ -948,12 +831,10 @@ pub fn session_update(config: &RealtimeConfig, prompt: &RealtimePrompt) -> Resul
         "type": "session.update",
         "session": {
             "model": config.model,
-            "modalities": ["text", "audio"],
-            "voice": "Tina",
+            "modalities": ["text"],
             "instructions": rendered.system,
             "audio": {
-                "input": {"format": {"type": "pcm", "sample_rate": 16000}},
-                "output": {"format": {"type": "pcm", "sample_rate": 24000}}
+                "input": {"format": {"type": "pcm", "sample_rate": 16000}}
             },
             "video": {"input": {"representation_compact": "normal"}},
             "turn_detection": null,
@@ -971,7 +852,7 @@ pub fn local_tools() -> Vec<Value> {
         ),
         ("actl_snapshot", "Read a fresh local desktop snapshot", json!({"type":"object","properties":{},"additionalProperties":false})),
         ("actl_front_report", "Read the local foreground window and modal state", json!({"type":"object","properties":{},"additionalProperties":false})),
-        ("actl_get", "Read a property from a previously observed local element", json!({"type":"object","properties":{"ref":{"type":"string"},"property":{"type":"string"}},"required":["ref","property"],"additionalProperties":false})),
+        ("actl_get", "Read a property of an element bound to a window and a local snapshot", json!({"type":"object","properties":{"ref":{"type":"string"},"hwnd":{"type":"integer"},"snapshot":{"type":"string"},"property":{"type":"string"}},"required":["ref","hwnd","snapshot","property"],"additionalProperties":false})),
     ].into_iter().map(|(name, description, parameters)| json!({"type":"function","function":{"name":name,"description":description,"parameters":parameters}})).collect()
 }
 
@@ -982,12 +863,16 @@ pub struct FunctionCall {
     pub arguments: Value,
 }
 
-pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Value, String> {
-    let args = match call.name.as_str() {
+fn local_arguments(call: &FunctionCall) -> Result<Vec<String>, String> {
+    Ok(match call.name.as_str() {
         "actl_list_windows" if call.arguments == json!({}) => {
             vec!["list-windows".to_string(), "--native".to_string()]
         }
-        "actl_snapshot" if call.arguments == json!({}) => vec!["snapshot".to_string()],
+        "actl_snapshot" if call.arguments == json!({}) => {
+            ["snapshot", "--skeleton", "--depth", "8", "--limit", "100"]
+                .map(String::from)
+                .to_vec()
+        }
         "actl_front_report" if call.arguments == json!({}) => vec!["front-report".to_string()],
         "actl_get" => {
             let object = call
@@ -1002,12 +887,33 @@ pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Val
                 .get("property")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "actl_get.property is required".to_string())?;
+            let hwnd = object
+                .get("hwnd")
+                .and_then(Value::as_u64)
+                .filter(|hwnd| *hwnd > 0 && *hwnd <= isize::MAX as u64)
+                .ok_or("actl_get.hwnd is required")?;
+            let snapshot = object
+                .get("snapshot")
+                .and_then(Value::as_str)
+                .filter(|id| {
+                    id.strip_prefix('s').is_some_and(|hash| {
+                        (1..=24).contains(&hash.len())
+                            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                })
+                .ok_or("actl_get.snapshot is required")?;
+            if !reference
+                .strip_prefix("@e")
+                .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+            {
+                return Err("actl_get requires a snapshot ref".into());
+            }
             vec![
                 "get".to_string(),
-                "--ref".to_string(),
                 reference.to_string(),
-                "--property".to_string(),
-                property.to_string(),
+                format!("--property={property}"),
+                format!("--app=hwnd:{hwnd}"),
+                format!("--snapshot={snapshot}"),
             ]
         }
         _ => {
@@ -1016,7 +922,11 @@ pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Val
                 call.name
             ));
         }
-    };
+    })
+}
+
+pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Value, String> {
+    let args = local_arguments(call)?;
     let bin = actl_bin.unwrap_or("actl");
     #[cfg(test)]
     let mut command = if bin.ends_with(".cmd") || bin.ends_with(".bat") {
@@ -1043,6 +953,104 @@ pub fn dispatch_local(call: &FunctionCall, actl_bin: Option<&str>) -> Result<Val
         return Err(format!("actl failed: {value}"));
     }
     Ok(value)
+}
+
+fn compact_window_inventory(mut output: Value) -> Value {
+    if let Some(windows) = output["data"]["windows"].as_array_mut() {
+        windows.retain(|window| {
+            (window["visible"] != false || window["minimized"] == true)
+                && window["title"]
+                    .as_str()
+                    .is_some_and(|title| !title.trim().is_empty())
+        });
+        windows.sort_by_key(|window| {
+            (
+                window["foreground"] != true,
+                window["z_order"].as_u64().unwrap_or(u64::MAX),
+            )
+        });
+        let count = windows.len();
+        windows.truncate(20);
+        for window in windows.iter_mut() {
+            if let Some(title) = window["title"].as_str() {
+                window["title"] = json!(title.chars().take(100).collect::<String>());
+            }
+        }
+        output["data"]["count"] = json!(windows.len());
+        output["data"]["truncated"] = json!(count > 20);
+    }
+    output
+}
+
+fn start_read_tool(
+    event: &Value,
+    bin: Option<&str>,
+    mode: ExecutionMode,
+    session_id: Option<&str>,
+) -> Result<notepad::PendingWrite, Value> {
+    let id = event["call_id"].as_str().unwrap_or_default();
+    let Some(tool) = local_tools()
+        .into_iter()
+        .filter_map(|schema| match schema["function"]["name"].as_str() {
+            Some("actl_list_windows") => Some("actl_list_windows"),
+            Some("actl_snapshot") => Some("actl_snapshot"),
+            Some("actl_front_report") => Some("actl_front_report"),
+            Some("actl_get") => Some("actl_get"),
+            _ => None,
+        })
+        .find(|tool| event["name"] == *tool)
+    else {
+        return Err(function_call_output(
+            id,
+            notepad::rejected("TOOL_UNAVAILABLE"),
+        ));
+    };
+    let arguments = event["arguments"]
+        .as_str()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or(Value::Null);
+    let call = FunctionCall {
+        name: tool.into(),
+        arguments,
+    };
+    let Ok(args) = local_arguments(&call) else {
+        return Err(function_call_output(id, notepad::rejected("PROTOCOL")));
+    };
+    let bin = bin
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            env::current_exe()
+                .ok()
+                .map(|exe| exe.with_file_name("actl.exe"))
+                .filter(|exe| exe.is_file())
+        })
+        .unwrap_or_else(|| "actl".into());
+    Ok(notepad::PendingWrite::spawn(
+        id,
+        tool,
+        session_id,
+        move |cancelled| {
+            let mut command = notepad::local_actl(&bin);
+            command.args(args);
+            let mut result = match notepad::run_local(command, || {
+                cancelled.load(std::sync::atomic::Ordering::Acquire)
+            }) {
+                Ok((true, value)) => value,
+                Ok((false, value)) => json!({"ok":false,"code":value["error"]["code"]}),
+                Err(code) => notepad::rejected(code),
+            };
+            if mode == ExecutionMode::Deep
+                && result["ok"] == true
+                && verify_local_output(&call, &result).is_err()
+            {
+                return notepad::rejected("OBSERVATION_FAILED");
+            }
+            if tool == "actl_list_windows" {
+                result = compact_window_inventory(result);
+            }
+            result
+        },
+    ))
 }
 
 pub fn function_call_output(call_id: &str, output: Value) -> Value {
@@ -1123,6 +1131,7 @@ mod tests {
         let event = session_update(&config, &prompt).expect("session event");
         assert_eq!(event["type"], "session.update");
         assert_eq!(event["session"]["model"], DEFAULT_MODEL);
+        assert_eq!(event["session"]["modalities"], json!(["text"]));
         assert_eq!(event["session"]["tools"].as_array().unwrap().len(), 4);
     }
 
@@ -1139,16 +1148,21 @@ mod tests {
     fn get_arguments_are_mapped_without_shell_interpolation() {
         let call = FunctionCall {
             name: "actl_get".into(),
-            arguments: json!({"ref":"r1","property":"name"}),
+            arguments: json!({"ref":"@e1","property":"name","hwnd":42,"snapshot":"s123"}),
         };
-        let args = ["get", "--ref", "r1", "--property", "name"];
-        let bin = Command::new("cmd")
-            .args(["/C", "echo", "{}"])
-            .output()
-            .unwrap();
-        assert!(bin.status.success());
-        assert_eq!(args[0], "get");
-        assert!(dispatch_local(&call, Some("does-not-exist")).is_err());
+        assert_eq!(
+            local_arguments(&call).unwrap(),
+            [
+                "get",
+                "@e1",
+                "--property=name",
+                "--app=hwnd:42",
+                "--snapshot=s123"
+            ]
+        );
+        let mut invalid = call;
+        invalid.arguments["snapshot"] = json!("../../other");
+        assert!(local_arguments(&invalid).is_err());
     }
 
     #[test]
@@ -1334,6 +1348,9 @@ mod tests {
             output_tokens,
             total_tokens: input_tokens + output_tokens,
             latency_ms,
+            elapsed_ms: 0,
+            links: Value::Null,
+            data: Value::Null,
         }
     }
 }

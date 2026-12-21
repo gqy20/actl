@@ -398,6 +398,7 @@ fn execute(
         return Ok(failure);
     }
     if let Some(dest) = expected_monitor {
+        let verification_started = std::time::Instant::now();
         let verified = observe(
             bin,
             &["list-windows", "--native", "--hwnd", &hwnd],
@@ -413,11 +414,13 @@ fn execute(
         .is_some_and(|moved| {
             moved[0] >= dest[0] && moved[1] >= dest[1] && moved[2] <= dest[2] && moved[3] <= dest[3]
         });
-        return Ok(if verified {
+        let mut result = if verified {
             json!({"ok":true,"verified":true,"status":"moved"})
         } else {
             rejected("RESULT_UNCERTAIN")
-        });
+        };
+        result["verification_ms"] = json!(crate::audit::ms(verification_started));
+        return Ok(result);
     }
     Ok(json!({"ok":true,"verified":false,"status":"delivered"}))
 }
