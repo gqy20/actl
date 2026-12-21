@@ -304,12 +304,18 @@ pub(crate) fn wait_presented(
             && paths.acknowledged(&call, id, epoch, since)
         {
             ACTIVE_EPOCH.with(|e| *e.borrow_mut() = Some(epoch.to_owned()));
-            // Let the acknowledged preview remain readable before delivery.
-            for _ in 0..12 {
-                std::thread::sleep(Duration::from_millis(crate::timing().fast_poll_ms));
-                crate::feedback::check_stop()?;
-            }
-            return Ok(());
+            actl_core::trace::stage("preview.acknowledged", start);
+            let _trace = actl_core::trace::scope("preview.dwell");
+            let presented = Instant::now();
+            let poll = Duration::from_millis(crate::timing().fast_poll_ms);
+            return dwell_preview(
+                poll,
+                || presented.elapsed(),
+                |delay| {
+                    std::thread::sleep(delay);
+                    crate::feedback::check_stop()
+                },
+            );
         }
         std::thread::sleep(Duration::from_millis(crate::timing().fast_poll_ms));
     }
@@ -317,6 +323,23 @@ pub(crate) fn wait_presented(
         "display did not acknowledge this action preview; action was not delivered",
     ))
 }
+
+fn dwell_preview(
+    poll: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+    mut wait_and_check: impl FnMut(Duration) -> Result<(), CtlError>,
+) -> Result<(), CtlError> {
+    // A slow consent check is already time with the acknowledged preview visible.
+    let dwell = poll.saturating_mul(12);
+    loop {
+        let remaining = dwell.saturating_sub(elapsed());
+        wait_and_check(poll.min(remaining))?;
+        if elapsed() >= dwell {
+            return Ok(());
+        }
+    }
+}
+
 pub(crate) fn check_active() -> Result<(), CtlError> {
     ACTIVE_EPOCH.with(|e| {
         if let Some(epoch) = e.borrow().as_ref() {
@@ -348,4 +371,36 @@ pub(crate) fn check_active() -> Result<(), CtlError> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn preview_dwell_checks_cancellation_without_adding_check_latency_to_the_floor() {
+        for (check_ms, expected_ms, expected_checks) in [(0, 300, 12), (100, 375, 3)] {
+            let elapsed = Cell::new(Duration::ZERO);
+            let mut checks = 0;
+            dwell_preview(
+                Duration::from_millis(25),
+                || elapsed.get(),
+                |delay| {
+                    elapsed.set(elapsed.get() + delay + Duration::from_millis(check_ms));
+                    checks += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(elapsed.get().as_millis(), expected_ms);
+            assert_eq!(checks, expected_checks);
+        }
+        let result = dwell_preview(
+            Duration::from_millis(25),
+            || Duration::ZERO,
+            |_| Err(CtlError::new(ErrorCode::Aborted, "test stopped")),
+        );
+        assert_eq!(result.unwrap_err().code, ErrorCode::Aborted);
+    }
 }

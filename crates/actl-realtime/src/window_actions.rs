@@ -1,7 +1,7 @@
 //! Model-facing application lifecycle tools. Execution still goes through ACTL and its companion.
 use super::*;
 use crate::interaction;
-use crate::notepad::{PendingWrite, local_actl, rejected, run_local};
+use crate::notepad::{PendingWrite, local_actl, rejected, run_cancellable_local, run_local};
 use actl_core::{realtime::window_action_task, state::SignalPaths};
 use std::{
     path::{Path, PathBuf},
@@ -11,23 +11,26 @@ use std::{
 pub const OPEN: &str = "actl_open_app";
 pub const FOCUS: &str = "actl_switch_window";
 pub const CLOSE: &str = "actl_close_window";
+pub(super) const SETTINGS_APPS: &str = "actl_open_settings_apps_category";
 
 pub(crate) fn action(name: &str) -> Option<&'static str> {
     match name {
         OPEN => Some(OPEN),
         FOCUS => Some(FOCUS),
         CLOSE => Some(CLOSE),
+        SETTINGS_APPS => Some(SETTINGS_APPS),
         interaction::INSPECT => Some(interaction::INSPECT),
         interaction::INTERACT => Some(interaction::INTERACT),
+        vision_decision::TOOL => Some(vision_decision::TOOL),
         _ => None,
     }
 }
 
-pub(crate) fn schemas() -> [Value; 3] {
+pub(crate) fn schemas() -> [Value; 4] {
     [
         schema(
             OPEN,
-            "Open an app by name on the user's request. For Windows Settings, use Settings, Display Settings, Sound Settings, or Bluetooth Settings directly. Never pass a path, URL, command, or arguments.",
+            "Open an app or a named Windows Settings page on request. For Settings pages use Settings, Display Settings, Sound Settings, Bluetooth Settings, or Apps Settings. Never pass a path, URL, command, or arguments.",
             json!({"type":"object","properties":{"app":{"type":"string","maxLength":60}},"required":["app"],"additionalProperties":false}),
         ),
         schema(
@@ -39,6 +42,11 @@ pub(crate) fn schemas() -> [Value; 3] {
             CLOSE,
             "Gracefully close one window from the latest actl_list_windows result. If the app asks to save or the outcome is uncertain, tell the user and do not retry.",
             window_parameters(),
+        ),
+        schema(
+            SETTINGS_APPS,
+            "Select the Apps category within the current foreground Windows Settings window (Simplified Chinese UI) and verify the resulting page. Use for explicit Apps-category navigation. For the Installed apps list, use actl_open_app with Installed Apps.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
         ),
     ]
 }
@@ -74,12 +82,20 @@ impl Window {
 enum Target {
     App(String),
     Settings(&'static str),
+    SettingsApps,
     Window(Window),
     Interaction(interaction::Request),
 }
 
 fn target(tool: &str, arguments: &str) -> Option<Target> {
-    if matches!(tool, interaction::INSPECT | interaction::INTERACT) {
+    if tool == SETTINGS_APPS {
+        let object: serde_json::Map<String, Value> = serde_json::from_str(arguments).ok()?;
+        return object.is_empty().then_some(Target::SettingsApps);
+    }
+    if matches!(
+        tool,
+        interaction::INSPECT | interaction::INTERACT | vision_decision::TOOL
+    ) {
         return interaction::parse(tool, arguments).map(Target::Interaction);
     }
     if tool == OPEN {
@@ -150,6 +166,9 @@ impl WindowSession {
         else {
             return Err(function_call_output(call_id, rejected("PROTOCOL")));
         };
+        if matches!(target, Target::SettingsApps) {
+            self.invalidate_observation();
+        }
         let command = local_actl(&self.bin);
         let bin = self.bin.clone();
         let id = self.id.clone();
@@ -166,6 +185,8 @@ impl WindowSession {
                         || paths.stop_requested()
                         || paths.read_realtime_control(&id).is_some_and(|control| {
                             matches!(control.command.as_str(), "pause" | "takeover" | "stop")
+                                || (tool == vision_decision::TOOL
+                                    && control.command == "screen_off")
                         })
                 };
                 let mut command = command;
@@ -225,6 +246,9 @@ fn run(
         }
         match target {
             Target::Interaction(_) => return Err("PROTOCOL"),
+            Target::SettingsApps => {
+                return select_settings_apps(bin, windows, command, &interrupted);
+            }
             Target::Settings(uri) => {
                 let explorer = PathBuf::from(env::var_os("SystemRoot").ok_or("NOT_FOUND")?)
                     .join("explorer.exe");
@@ -262,6 +286,87 @@ fn run(
     result.unwrap_or_else(rejected)
 }
 
+fn settings_apps_window(windows: &[Value]) -> Option<Window> {
+    let current = windows.iter().find(|window| window["foreground"] == true)?;
+    let target: Window = serde_json::from_value(json!({
+        "hwnd":current["hwnd"],"pid":current["pid"]
+    }))
+    .ok()?;
+    (target.valid()
+        && window_matches(current, &target)
+        && current["visible"] != false
+        && current["minimized"] != true
+        && current["class"] == "ApplicationFrameWindow"
+        && current["title"] == "设置")
+        .then_some(target)
+}
+
+fn settings_apps_selectors() -> Option<&'static (String, String)> {
+    static SELECTORS: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+    SELECTORS
+        .get_or_init(|| {
+            let workflow = actl_flow::decode_yaml(include_str!(
+                "../../../skills/actl/workflows/settings-apps-navigation.yml"
+            ))
+            .ok()?;
+            Some((
+                workflow["inputs"]["apps_nav"]["default"]
+                    .as_str()?
+                    .to_owned(),
+                workflow["inputs"]["apps_page_anchor"]["default"]
+                    .as_str()?
+                    .to_owned(),
+            ))
+        })
+        .as_ref()
+}
+
+fn select_settings_apps(
+    bin: &Path,
+    windows: &[Value],
+    mut command: std::process::Command,
+    interrupted: &impl Fn() -> bool,
+) -> Result<Value, &'static str> {
+    let window = settings_apps_window(windows).ok_or("SETTINGS_WINDOW_NOT_FOREGROUND")?;
+    let (navigation, page) = settings_apps_selectors().ok_or("PROTOCOL")?;
+    let hwnd = window.hwnd.to_string();
+    let app = format!("hwnd:{hwnd}");
+    let front = observe(bin, &["front-report", "--app", &app], interrupted)?;
+    if front["window"]["hwnd"] != window.hwnd
+        || front["window"]["pid"] != window.pid
+        || front["window"]["foreground"] != true
+    {
+        return Err("TARGET_CHANGED");
+    }
+    if front["front_clear"] != true {
+        return Err("NEEDS_REVIEW");
+    }
+    command
+        .env("ACTL_REALTIME_FOREGROUND_HWND", &hwnd)
+        .env("ACTL_REALTIME_FOREGROUND_PID", window.pid.to_string())
+        .args([
+            "click",
+            navigation,
+            "--app",
+            &app,
+            "--expect",
+            &format!("element:{page}"),
+        ]);
+    let (success, result) = run_cancellable_local(command, interrupted)?;
+    if success && result["ok"] == true {
+        return Ok(json!({"ok":true,"verified":true,"status":"settings_apps"}));
+    }
+    let code = result["error"]["code"].as_str();
+    let reason = if interrupted() || code == Some("ASSERTION_FAILED") {
+        "RESULT_UNCERTAIN"
+    } else {
+        "NEEDS_REVIEW"
+    };
+    let mut failure = rejected(reason);
+    failure["actl_code"] = json!(audit::identifier(code));
+    Ok(failure)
+}
+
 pub(super) fn window_matches(window: &Value, target: &Window) -> bool {
     window["hwnd"] == target.hwnd
         && window["pid"] == target.pid
@@ -281,6 +386,9 @@ fn settings_uri(name: &str) -> Option<&'static str> {
         "显示设置" | "屏幕设置" | "display settings" => Some("ms-settings:display"),
         "声音设置" | "音频设置" | "sound settings" => Some("ms-settings:sound"),
         "蓝牙设置" | "bluetooth settings" => Some("ms-settings:bluetooth"),
+        "应用设置" | "已安装的应用" | "apps settings" | "installed apps" => {
+            Some("ms-settings:appsfeatures")
+        }
         _ => None,
     }
 }
@@ -403,6 +511,8 @@ mod tests {
         assert_eq!(settings_uri("显示设置"), Some("ms-settings:display"));
         assert_eq!(settings_uri("声音设置"), Some("ms-settings:sound"));
         assert_eq!(settings_uri("蓝牙设置"), Some("ms-settings:bluetooth"));
+        assert_eq!(settings_uri("应用设置"), Some("ms-settings:appsfeatures"));
+        assert_eq!(settings_uri("应用"), None);
         assert!(matches!(
             target(OPEN, r#"{"app":"声音设置"}"#),
             Some(Target::Settings("ms-settings:sound"))
@@ -410,6 +520,37 @@ mod tests {
         assert_eq!(settings_uri("ms-settings:sound"), None);
         assert!(target(OPEN, r#"{"app":"ms-settings:sound"}"#).is_none());
         assert_eq!(settings_uri("微信设置"), None);
+    }
+
+    #[test]
+    fn settings_apps_bind_to_the_visible_settings_frame_and_shared_workflow() {
+        let settings = json!({
+            "hwnd":301,"pid":45,"foreground":true,"title":"设置","class":"ApplicationFrameWindow"
+        });
+        let mut other = settings.clone();
+        other["class"] = json!("wetype.flutter.setting");
+        assert!(settings_apps_window(&[other]).is_none());
+        let mut dialog = settings.clone();
+        dialog["owner_title"] = json!("设置");
+        assert!(settings_apps_window(&[dialog]).is_none());
+        let window = settings_apps_window(&[settings]).unwrap();
+        assert_eq!(window.hwnd, 301);
+        assert_eq!(window.pid, 45);
+        assert!(matches!(
+            target(SETTINGS_APPS, "{}"),
+            Some(Target::SettingsApps)
+        ));
+        assert!(
+            target(
+                SETTINGS_APPS,
+                r#"{"app":"settings","selector":"name:删除"}"#
+            )
+            .is_none()
+        );
+        let (navigation, page) = settings_apps_selectors().unwrap();
+        assert!(actl_core::parse_target(navigation).is_ok());
+        assert!(actl_core::parse_target(page).is_ok());
+        assert_ne!(navigation, page);
     }
 
     #[test]

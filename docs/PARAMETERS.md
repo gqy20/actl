@@ -99,7 +99,7 @@
 | 伴侣 WM_NULL 存活探针 | 150ms | `display_gate.rs` | 诊断前探针 |
 | RECOVER_MESSAGE 发送超时 | 500ms | `display_gate.rs` | 陈旧伴侣清理 |
 | CAPTURE_HIDE 同步隐藏确认 | 1000ms | `display_support.rs` | 截图隐藏确认 |
-| 确认后预告停留 | 12×`fast_poll_ms` = 300ms | `display_gate.rs` | 保持预告可读再投递 |
+| 确认后预告停留 | 最少 12×`fast_poll_ms`，默认 300ms | `display_gate.rs` | 以单调时钟计时。期间执行的交接检查计入停留时间，执行前仍核验停止状态 |
 | 交接查询 SendMessageTimeout | 500ms | `handoff.rs` | REQUEST/CHECK 往返 |
 | 交接 PENDING 总界限 | 25s | `handoff.rs` | 用户应答窗，超时 `handoff_pending` |
 | 显示租约/确认新鲜度 | 1500ms | `actl-core display.rs` | "活着且兼容"判定窗 |

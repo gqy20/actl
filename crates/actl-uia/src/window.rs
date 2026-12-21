@@ -89,6 +89,18 @@ pub(crate) fn root_with_fallback(
 }
 
 pub fn capture(app: Option<&str>) -> Result<CaptureResult, CtlError> {
+    capture_window(app, CaptureMode::Snapshot).map(|(capture, _)| capture)
+}
+
+enum CaptureMode {
+    Snapshot,
+    Front(Option<isize>),
+}
+
+fn capture_window(
+    app: Option<&str>,
+    mode: CaptureMode,
+) -> Result<(CaptureResult, Vec<usize>), CtlError> {
     let auto = UIAutomation::new().map_err(internal)?;
     let walker = auto.create_tree_walker().map_err(internal)?;
 
@@ -130,28 +142,74 @@ pub fn capture(app: Option<&str>) -> Result<CaptureResult, CtlError> {
     let mut element_identities = Vec::new();
     // 登记观察目标窗(失败上下文汇流:identity 错误自述目标窗+标题分类)。
     crate::diagnostic::set_observation_target(&window.title);
-    let (truncation_reasons, materialization) = {
+    let (truncation_reasons, materialization, frame_chrome) = {
         let _t = actl_core::trace::scope("capture.walk");
-        walk(
-            &walker,
-            &target,
-            0,
-            None,
-            &mut nodes,
-            &mut element_identities,
-        )?
+        let observed = crate::observation::tree(&target)?;
+        let chrome = if window.class == "ApplicationFrameWindow"
+            && observed.reasons.is_empty()
+            && let CaptureMode::Front(Some(frame)) = mode
+            && native_hwnd(&target).is_some_and(|hwnd| hwnd.0 as isize == frame)
+        {
+            frame_chrome_nodes(frame, &observed.entries)
+        } else {
+            Vec::new()
+        };
+        let identities = matches!(mode, CaptureMode::Snapshot).then_some(&mut element_identities);
+        let (reasons, materialization) = append_observed(observed, &mut nodes, identities)?;
+        (reasons, materialization, chrome)
     };
     let truncated = !truncation_reasons.is_empty();
-    Ok(CaptureResult {
-        window,
-        window_runtime_id,
-        nodes,
-        element_identities,
-        truncated,
-        truncation_reasons,
-        wake_ms,
-        materialization,
-    })
+    Ok((
+        CaptureResult {
+            window,
+            window_runtime_id,
+            nodes,
+            element_identities,
+            truncated,
+            truncation_reasons,
+            wake_ms,
+            materialization,
+        },
+        frame_chrome,
+    ))
+}
+
+fn frame_chrome_nodes(
+    frame: isize,
+    entries: &[crate::observation::Entry<UIElement>],
+) -> Vec<usize> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetClassNameW, GetParent, GetWindowLongW, WS_CHILD,
+    };
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            if entry.depth != 1
+                || entry.parent != Some(0)
+                || crate::observation::role_of(&entry.element).ok()? != ControlType::Window
+            {
+                return None;
+            }
+            if crate::observation::automation_id_of(&entry.element)
+                .ok()
+                .as_deref()
+                == Some("TitleBar")
+            {
+                return Some(index);
+            }
+            let hwnd = native_hwnd(&entry.element)?;
+            if unsafe { GetParent(hwnd) }.ok()?.0 as isize != frame
+                || unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_CHILD.0 == 0
+            {
+                return None;
+            }
+            let mut class = [0u16; 64];
+            let len = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+            (String::from_utf16_lossy(&class[..len]) == "Windows.UI.Core.CoreWindow")
+                .then_some(index)
+        })
+        .collect()
 }
 
 // ─── snapshot_id 版本化-lite(M2:窗口身份绑定)──────────────────────────
@@ -494,13 +552,13 @@ fn walk(
     identities: &mut Vec<serde_json::Value>,
 ) -> Result<(Vec<&'static str>, &'static str), CtlError> {
     let observed = crate::observation::tree(elem)?;
-    append_observed(observed, nodes, identities)
+    append_observed(observed, nodes, Some(identities))
 }
 
 pub(crate) fn append_observed(
     observed: crate::observation::Observed<UIElement>,
     nodes: &mut Vec<UiNode>,
-    identities: &mut Vec<serde_json::Value>,
+    mut identities: Option<&mut Vec<serde_json::Value>>,
 ) -> Result<(Vec<&'static str>, &'static str), CtlError> {
     for entry in observed.entries {
         let element = entry.element;
@@ -512,7 +570,9 @@ pub(crate) fn append_observed(
             automation_id: Some(crate::observation::automation_id_of(&element)?),
             parent: entry.parent,
         };
-        if actl_core::is_interactive_role(&node.role) {
+        if actl_core::is_interactive_role(&node.role)
+            && let Some(identities) = identities.as_mut()
+        {
             // null 身份入树(2026-10-06 spec:无 RuntimeId 的交互元素降级
             // 不炸整轮观察——Word 任务窗格 MenuItem 实证;ref 编号照常,
             // 回放守卫对该元素如实拒绝)。
@@ -1267,116 +1327,9 @@ pub fn residue_report() -> Result<serde_json::Value, CtlError> {
 /// owned 表面渲染(2026-10-13 信号增强):子窗文本/按钮入行——#32770 类
 /// 弹窗全文在子窗(Static 文本+Button 标题),纯 Win32 枚举不进 provider;
 /// 无子窗文本的原生弹窗(托管应用自绘)保持仅标题,如实不强造。
-fn owned_surface(w: &WindowEntry) -> serde_json::Value {
-    let mut entry = serde_json::json!({"hwnd": w.hwnd, "title": w.title, "class": w.class,
-           "visible": w.visible, "foreground": w.foreground});
-    if let Some(hwnd) = w.hwnd {
-        let (texts, buttons) = crate::native_windows::owned_child_texts(
-            windows::Win32::Foundation::HWND(hwnd as *mut _),
-        );
-        if !texts.is_empty() {
-            entry["texts"] = serde_json::json!(texts);
-        }
-        if !buttons.is_empty() {
-            entry["buttons"] = serde_json::json!(buttons);
-        }
-    }
-    entry
-}
+mod front;
+pub use front::front_report;
 
-pub fn front_report(app: &str) -> Result<serde_json::Value, CtlError> {
-    // 前台快门(2026-10-11,release-review-11 根因同源):锚窗非前台时其
-    // 树内面板用户不可见,不构成 docs/31"最前方的弹窗引导"语义,而全树
-    // capture walk 在后台懒激活态撞 14-22s 慢墙(UIA 看门狗击杀点)。
-    // 此时 in_tree 置空并留 skip 原因,owned 原生弹窗层照报(廉价枚举,
-    // 不经 provider,不受节流影响);前台态恢复后自动回全量路径。虚拟窗
-    // (无原生句柄)不命中快门,保留原路径。
-    let all_native = crate::native_windows::native_windows()?;
-    let anchored: Vec<&crate::window::WindowEntry> = all_native
-        .iter()
-        .filter(|w| w.visible && w.title.contains(app))
-        .collect();
-    let anchor_backgrounded = !anchored.is_empty() && !anchored.iter().any(|w| w.foreground);
-    if anchor_backgrounded {
-        let anchor_title = anchored[0].title.clone();
-        let owned: Vec<serde_json::Value> = all_native
-            .iter()
-            .filter(|w| w.owner_title.as_deref() == Some(anchor_title.as_str()) && w.visible)
-            .map(owned_surface)
-            .collect();
-        return Ok(serde_json::json!({
-            "anchor_foreground": false,
-            "in_tree_skipped": "anchor_not_foreground",
-            "front_clear": owned.is_empty(),
-            "window": {"title": anchor_title},
-            "in_tree": [],
-            "owned": owned,
-        }));
-    }
-    let cap = capture(Some(app))?;
-    let title = cap.window.title.clone();
-    let all = all_native; // 快门路径与全量路径共用一次原生枚举
-    let main = all.iter().find(|w| w.title == title);
-    let owned: Vec<serde_json::Value> = all
-        .iter()
-        // 只报可见弹窗:Default IME 等隐形宿主是噪音(实测两枚)。
-        .filter(|w| w.owner_title.as_deref() == Some(title.as_str()) && w.visible)
-        .map(owned_surface)
-        .collect();
-    // 树内子窗(depth>0 的 Window):整棵子树的文本与按钮归入该层;
-    // 无文本也无按钮的宿主壳不报(降噪)。
-    let nodes = &cap.nodes;
-    let mut surfaces = Vec::new();
-    let mut i = 0;
-    while i < nodes.len() {
-        let node = &nodes[i];
-        if node.role != "Window" || node.depth == 0 {
-            i += 1;
-            continue;
-        }
-        let mut texts: Vec<String> = Vec::new();
-        let mut buttons: Vec<String> = Vec::new();
-        if let Some(name) = node.name.as_deref().filter(|s| !s.is_empty()) {
-            texts.push(name.to_owned());
-        }
-        let mut j = i + 1;
-        while j < nodes.len() && nodes[j].depth > node.depth {
-            let inner = &nodes[j];
-            if let Some(name) = inner.name.as_deref().filter(|s| !s.is_empty()) {
-                if inner.role == "Button" {
-                    buttons.push(name.to_owned());
-                } else if inner.role == "Text" {
-                    texts.push(name.to_owned());
-                }
-            }
-            j += 1;
-        }
-        if !texts.is_empty() || !buttons.is_empty() {
-            let joined = texts.join(" ");
-            // 停靠面板词表降噪已退役(2026-10-11,降噪第二轮 spec):
-            // is_docked_pane 词表启发不泛化——VS Code Find 面板(常驻
-            // 挂件,不在词表)第二实例实证。常驻表面降噪上移到 flow 层
-            // 的 popup_ignores 声明(按名认领,docs/06 运行时治理③);
-            // front_report 如实上报全部树内表面,判读归调用方。
-            surfaces.push(serde_json::json!({
-                "name": node.name.clone().unwrap_or_default(),
-                "text": joined,
-                "buttons": buttons,
-                "classification": classify_front_text(&joined),
-            }));
-        }
-        i = j;
-    }
-    let front_clear = owned.is_empty() && surfaces.is_empty();
-    Ok(serde_json::json!({
-        "anchor_foreground": true,
-        "window": {"title": title, "class": cap.window.class, "pid": cap.window.pid,
-                   "hwnd": main.and_then(|w| w.hwnd), "foreground": main.map(|w| w.foreground)},
-        "owned": owned,
-        "in_tree": surfaces,
-        "front_clear": front_clear,
-    }))
-}
 #[cfg(test)]
 mod identity_regression_tests {
     #[test]

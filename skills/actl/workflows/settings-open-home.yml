@@ -1,0 +1,14 @@
+version: 1
+name: 打开 Windows 设置并等待窗口出现
+handoff: {approval: once_per_run}
+inputs:
+  window_title: {}
+steps:
+  - id: launch-settings
+    title: 请求打开设置首页
+    run:
+      command: launch
+      args: [--wait-window, {input: window_title}, --timeout, '10000', explorer.exe, "ms-settings:"]
+    verify:
+      command: wait
+      args: [--window, {input: window_title}, --timeout, '10000']

@@ -1,8 +1,12 @@
 use actl_realtime::{
     NotepadTrial, RealtimeConfig, WindowSession, connect_qwen, send_text_with_media, serve_session,
-    set_read_timeout, spawn_media,
+    serve_text_session, set_read_timeout, spawn_media,
 };
 use serde_json::json;
+use std::{
+    io::{BufRead, Read},
+    sync::mpsc,
+};
 
 fn main() {
     let result = run();
@@ -38,7 +42,18 @@ fn run() -> Result<serde_json::Value, String> {
     lease
         .try_lock()
         .map_err(|e| format!("Realtime session already running or lock unavailable: {e}"))?;
-    let connect_only = std::env::args().any(|arg| arg == "--connect-only");
+    let args: Vec<_> = std::env::args().collect();
+    let has = |flag| args.iter().any(|arg| arg == flag);
+    let connect_only = has("--connect-only");
+    let text_stdin = has("--text-stdin");
+    if text_stdin
+        && (connect_only
+            || has("--capture-media")
+            || std::env::var_os("ACTL_REALTIME_TEXT").is_some()
+            || std::env::var_os("ACTL_REALTIME_NOTEPAD_HWND").is_some())
+    {
+        return Err("--text-stdin requires a standalone text-only session".into());
+    }
     let notepad = match std::env::var("ACTL_REALTIME_NOTEPAD_HWND") {
         Ok(hwnd) if !connect_only => Some(NotepadTrial::bind(&hwnd)?),
         Err(std::env::VarError::NotUnicode(_)) if !connect_only => {
@@ -46,7 +61,7 @@ fn run() -> Result<serde_json::Value, String> {
         }
         _ => None,
     };
-    let window_session = if connect_only {
+    let window_session = if connect_only || text_stdin {
         None
     } else {
         WindowSession::from_companion()
@@ -65,6 +80,15 @@ fn run() -> Result<serde_json::Value, String> {
     let mut phase = "socket_timeout";
     let outcome = (|| {
         set_read_timeout(&mut socket, std::time::Duration::from_millis(50))?;
+        if text_stdin {
+            phase = "text_session";
+            return serve_text_session(
+                &mut socket,
+                std::env::var("ACTL_BIN").ok().as_deref(),
+                &mut display,
+                text_input(),
+            );
+        }
         phase = "media_start";
         let mut media = if std::env::args().any(|arg| arg == "--capture-media") {
             Some(spawn_media(
@@ -108,4 +132,25 @@ fn run() -> Result<serde_json::Value, String> {
     Ok(
         json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null),"function_calls_handled":handled}),
     )
+}
+
+fn text_input() -> mpsc::Receiver<Result<String, String>> {
+    let (sender, receiver) = mpsc::sync_channel(8);
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            let mut line = Vec::new();
+            let value = match stdin.by_ref().take(4097).read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) if line.len() > 4096 => Err("text input exceeds 4096 bytes per line".into()),
+                Ok(_) => String::from_utf8(line).map_err(|_| "text input must be UTF-8".into()),
+                Err(error) => Err(format!("text input read failed: {error}")),
+            };
+            let failed = value.is_err();
+            if sender.send(value).is_err() || failed {
+                break;
+            }
+        }
+    });
+    receiver
 }

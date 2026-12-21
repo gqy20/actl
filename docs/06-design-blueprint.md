@@ -1023,6 +1023,8 @@ launch 新增 --wait-window <标题子串> 与 --timeout <1..60000 毫秒>（默
 display-status 新增 reason/hwnd/responsive/popup，ready 同时校验真实可见窗口、进程身份及租约。
 focus-report：只读诊断，三视图并列——UIA 焦点元素（name/role/automation_id/process_id）、物理焦点根窗（GetGUIThreadInfo→GA_ROOT 的 hwnd/title/pid）、物理前台窗（hwnd/title/pid），附 focus_root_processes_agree（两视图进程一致性的事实信号，非裁决）。用途：元素选择与焦点争议的交叉比对（WinUI 上 UIA focused element 实测会谎报，以物理层为权威；判定树见 docs/31）。观察命令，不强制启动显示端。
 front-report --app <窗口>：只读报告前台引导层——原生 owned 可见弹窗（标题/可见/前台）与树内子窗表面（文本全文+按钮清单），附朴素分类提示（error/save/confirm/update/unknown，不裁决）；front_clear=true 表示无引导层。观察命令，不点击任何东西。判读纪律见 docs/31 前台弹层优先。**锚窗非前台时走原生快门**：in_tree 置空并附 `in_tree_skipped=anchor_not_foreground`——树内面板用户不可见，不构成"最前方的弹窗引导"语义（docs/31），全树 walk 在后台懒激活态撞 provider 慢墙；owned 原生弹窗层照报（廉价枚举不经 provider），并自 2026-10-13 起携带**子窗文本 texts/按钮 buttons**（EnumChildWindows+GetWindowText 直采——#32770 类弹窗全文在子窗 Static/Button,owned 只带标题曾是 decide 判读置信贫困的根因,A/B 实证同崩溃框 conf 0.32→0.622 跨门槛）；前台态恢复自动回全量路径。
+当 `front-report` 按 HWND 查询原生 ApplicationFrameWindow 时，直接的系统标题栏与经原生父子关系核验的 CoreWindow 内容壳属于窗口框架。报告仍遍历其内部子窗并保留原生 owned 弹窗。观察不完整返回错误，完整观察无需构造动作回放身份。
+
 popup 读取 popup.json，但记录的 pid 已退出时视为陈旧证据返回 null。
 display-start 可对兼容显示端无激活恢复及位置校正；版本不符仍拒绝并保留停止状态。
 显示 v4 租约 golden 替代 v3。
@@ -1382,7 +1384,9 @@ Realtime Agent Session 是本机长连接桌面协作运行时，主循环是“
 
 第一阶段只开放 `snapshot`、`find`、`screenshot`、`get`、`front-report`、`click`、`type`、`verify` 的 function call。模型不能调用 shell、任意文件系统操作、任意坐标注入或绕过 UIA/授权护栏的内部函数。提示词使用版本化 YAML，运行记录模型和提示词内容摘要，密钥只从独立环境变量读取。实现契约见 [86](86-realtime-agent-session.md)。
 
-实时 `actl_open_app` 识别 Windows 设置及显示、声音、蓝牙子页的固定名称，依现有桌面授权与动作预告调用 `actl launch`。子页由运行时映射成对应的 `ms-settings:` URI，模型的工具参数仍是应用名称。启动成功仅表示已提交启动动作，窗口或页面就绪由后续观察核对。
+实时 `actl_open_app` 识别 Windows 设置及显示、声音、蓝牙、已安装的应用页面的固定名称，依现有桌面授权与动作预告调用 `actl launch`。页面名称由运行时映射成对应的 `ms-settings:` URI。启动成功表示已提交启动动作，窗口或页面就绪由后续观察核对。
+
+实时 `actl_snapshot` 支持可选的 `hwnd` 参数，`actl_front_report` 必须接收最新原生窗口清单中的 `hwnd`。操作或观察返回参数错误、目标变化、结果不确定等状态时，自动续跑结束，运行时等待下一段用户输入。
 
 Realtime 的用户可见快照写入信号目录 `realtime.json`，由 `actl-signal` 状态条和详情面板读取。快照包含会话状态、当前阶段、工具与结果摘要、字幕、token 用量、运行时长、审计写入失败数和近期事件。暂停、接管、继续和停止写入带 `session_id` 的 `realtime-control.json`，运行时只接受当前会话控制。显式使用 `actl-realtime --capture-media` 时采集麦克风 PCM 和桌面 JPEG；暂停执行时各采集开关维持当前状态。
 
@@ -1447,6 +1451,8 @@ goal 核验的查询类故障（INTERNAL）**不判死运行**：计 errors 如�
 **视觉咨询文档形态**（2026-10-14 spec，PRD §1.3 受限判别式视觉咨询 carve-out）：图像由 CLI 本地读取（PNG 魔数 + 单张 10 MiB 校验；base64 为手写 RFC 4648 纯函数，零新依赖），wire 请求携带 `images: [PNG data URL]`（实测 LM Studio `/v1/systemone` + clef-flash：单图/双图、确定性逐位复现、单次前向多问题并行——决策头整输入单物理批，服务端 ubatch 即单请求预算上限，文档形态的上限设计与该预算对齐）。协议纪律与卡形态同源：choice 强制注入 `none`（文档自带 none 键 PROTOCOL `criterion_key_reserved`）、应答幻觉拒绝（`choice_not_offered`）、置信/领先裕度双门槛**逐问题**适用、防注入固定行随 state 携带。应答面：`data.answers` 逐问题结果（choice → `{choice, confidence, probabilities}` 或 `{abstain, confidence, top_choice}`；noul → `{noul}`）；恰一个 choice 问题时另镜像顶层 `choice/abstain/confidence/top_choice`。上限：4 图 ×10 MiB、4 问题、choice 16 选项、state 2000/instructions 256/选项描述 128 字符、qid 与选项键 32 字符。**图像负载永不入 dry-run 输出**（路径+字节数替代 base64）**与审计行**（vision 摘要：state 截断 160 + 问题骨架 + 图像元数据；屏幕内容是待观察数据，且 4 KiB 行预算装不下 base64）。
 
 **千问图片决策**：配置中的 endpoint 使用千问的 `/compatible-mode/v1/systemone` 路径时，视觉咨询发送 `model: "decision-model"` 和 `images: [{"url":"<PNG data URL>"}]`。普通 `/v1/systemone` 继续使用已有图片字符串数组。千问请求复用视觉咨询的 choice、noul、候选校验和弃权规则。dry-run 显示模型及图片路径和大小，审计只保存图片元数据。
+
+实时会话通过 [窗口视觉决策](86-realtime-agent-session.md) 复用该视觉咨询契约，将结果绑定到当前前台窗口的观察 ID 和候选 ref。
 
 千问配置可独立保存，通过 `actl decide --config <千问配置文件> --card <视觉咨询文档>` 选用。下例使用 Token Plan 端点和当前环境里的 `QIANWEN_API_KEY`。按量付费请将 endpoint 与 API Key 换成同一地域的配置。 [千问决策模型 API](https://platform.qianwenai.com/docs/api-reference/decision-model-api)
 

@@ -1,4 +1,5 @@
 use crate::notepad::{local_actl, rejected, run_cancellable_local};
+use crate::vision_decision;
 use crate::window_actions::{Window, observe, schema, window_matches};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -106,9 +107,13 @@ impl Key {
 pub(super) enum Request {
     Inspect(Inspect),
     Batch(Batch),
+    Vision(vision_decision::Request),
 }
 
 pub(super) fn parse(tool: &str, args: &str) -> Option<Request> {
+    if tool == vision_decision::TOOL {
+        return vision_decision::parse(args).map(Request::Vision);
+    }
     if tool == INSPECT {
         let inspect: Inspect = serde_json::from_str(args).ok()?;
         return inspect.window.valid().then_some(Request::Inspect(inspect));
@@ -124,18 +129,20 @@ pub(super) fn parse(tool: &str, args: &str) -> Option<Request> {
     .then_some(Request::Batch(batch))
 }
 
-type Rect = [i32; 4];
+pub(super) type Rect = [i32; 4];
 
 pub(super) struct Observation {
-    id: String,
-    window: Window,
-    rect: Rect,
-    created: Instant,
+    pub(super) id: String,
+    pub(super) window: Window,
+    pub(super) rect: Rect,
+    pub(super) created: Instant,
     snapshot_id: Option<String>,
-    elements: Value,
+    pub(super) elements: Value,
     monitors: Value,
+    pub(super) vision_used: bool,
 }
 
+pub(super) const OBSERVATION_TTL: Duration = Duration::from_secs(12);
 pub(super) type State = Arc<Mutex<Option<Observation>>>;
 
 #[allow(clippy::too_many_arguments)]
@@ -152,11 +159,15 @@ pub(super) fn run(
         Request::Inspect(request) => {
             inspect(request, bin, &state, &interrupted).unwrap_or_else(rejected)
         }
+        Request::Vision(request) => {
+            vision_decision::consult(request, bin, &state, screen_enabled, &interrupted)
+                .unwrap_or_else(rejected)
+        }
         Request::Batch(request) => {
             let Some(obs) = state.lock().ok().and_then(|mut current| current.take()) else {
                 return rejected("STALE_OBSERVATION");
             };
-            if obs.id != request.observation || obs.created.elapsed() > Duration::from_secs(12) {
+            if obs.id != request.observation || obs.created.elapsed() > OBSERVATION_TTL {
                 return rejected("STALE_OBSERVATION");
             }
             let mut results = Vec::new();
@@ -205,12 +216,17 @@ fn inspect(
             "--hwnd",
             &request.window.hwnd.to_string(),
             "--skeleton",
-            "--limit",
-            "120",
         ]);
         let (ok, output) = crate::notepad::run_local(command, interrupted)?;
-        if !ok || output["data"]["window"]["pid"] != request.window.pid {
-            return Err("OBSERVATION_FAILED");
+        if !ok || output["ok"] != true {
+            return Err(match output["error"]["code"].as_str() {
+                Some("PROTOCOL") => "PROTOCOL",
+                Some("ABORTED") => "ABORTED",
+                _ => "OBSERVATION_FAILED",
+            });
+        }
+        if output["data"]["window"]["pid"] != request.window.pid {
+            return Err("TARGET_CHANGED");
         }
         let snapshot_id = output["snapshot_id"]
             .as_str()
@@ -233,11 +249,15 @@ fn inspect(
         snapshot_id,
         elements,
         monitors: inventory["monitors"].clone(),
+        vision_used: false,
     });
     Ok(result)
 }
 
-fn foreground<'a>(inventory: &'a Value, window: &Window) -> Result<&'a Value, &'static str> {
+pub(super) fn foreground<'a>(
+    inventory: &'a Value,
+    window: &Window,
+) -> Result<&'a Value, &'static str> {
     let windows = inventory["windows"]
         .as_array()
         .ok_or("OBSERVATION_FAILED")?;
@@ -253,7 +273,7 @@ fn foreground<'a>(inventory: &'a Value, window: &Window) -> Result<&'a Value, &'
         .ok_or("TARGET_CHANGED")
 }
 
-fn read_rect(value: &Value) -> Result<Rect, &'static str> {
+pub(super) fn read_rect(value: &Value) -> Result<Rect, &'static str> {
     let rect: Rect = serde_json::from_value(value.clone()).map_err(|_| "OBSERVATION_FAILED")?;
     (rect[0] < rect[2] && rect[1] < rect[3])
         .then_some(rect)
@@ -267,7 +287,7 @@ fn point(rect: Rect, relative: [u16; 2]) -> [i32; 2] {
     ]
 }
 
-fn click_needs_review(label: &str) -> bool {
+pub(super) fn click_needs_review(label: &str) -> bool {
     let label = label.to_lowercase();
     [
         "send", "submit", "delete", "remove", "buy", "pay", "purchase", "save", "publish",

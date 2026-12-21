@@ -27,6 +27,10 @@ quirks:
       (wetype.flutter.setting),--app 设置 三窗同名(宿主+渲染层+wetype),
       verify-window 必 AMBIGUOUS——须 hwnd 锚或收紧后环境先核
       list-windows 唯一性。
+  - id: apps_navigation
+    note: >-
+      简体中文设置的「应用」是 MenuItemsHost 内的 ListItem。进入后
+      PART_ItemsRepeater 内出现名为「应用」的 Button，可用作页面核验。
 
   - id: window_anchor
     note: >-
@@ -78,6 +82,12 @@ routes:
     verify: 核对前台窗口属于 SystemSettings.exe，页面显示蓝牙设备区域或「添加设备」入口。
     steps:
       - ["launch", "explorer.exe", "ms-settings:bluetooth"]
+  - id: open_installed_apps
+    description: 打开已安装的应用列表（已安装的应用、应用设置、Installed Apps）
+    status: manual
+    verify: 核对前台窗口属于 SystemSettings.exe，页面显示「已安装的应用」标题、搜索框或应用列表。
+    steps:
+      - ["launch", "explorer.exe", "ms-settings:appsfeatures"]
   - id: slider_read_write
     description: 滑块读改(音量/亮度):find --property value 批读;set-value RangeValue 写+verify
     status: verified

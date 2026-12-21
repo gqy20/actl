@@ -16,6 +16,9 @@ tungstenite.workspace = true
 rustls.workspace = true
 base64 = "0.22"
 
+[dev-dependencies]
+serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
+
 [lints]
 workspace = true
 

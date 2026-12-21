@@ -125,6 +125,7 @@ pub(crate) fn check_now() -> Result<(), CtlError> {
 
 fn check_with_wait(wait: bool) -> Result<(), CtlError> {
     if ACTIVE.with(Cell::get) {
+        let _trace = actl_core::trace::scope("handoff.check");
         let started = std::time::Instant::now();
         let mut code = query(CHECK_MESSAGE)?;
         if wait && code == actl_core::handoff::YIELD_BUSY {

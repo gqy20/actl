@@ -109,6 +109,8 @@ desktop-prepare/restore 属调用方桌面会话生命周期，不放流程步�
 | [tencent-meeting-draft](tencent-meeting-draft.yml) | app=已观察的 WeMeetApp 预定会议窗口；topic、expected_date | 主题与日期读回、截图；不提交会议 |
 | [tencent-meeting-draft-date](tencent-meeting-draft-date.yml) | 同上，另给 date（yyyy/M/d） | 整组日期替换后核验，不把单段日期修改当成功 |
 | [app-launch-observe](app-launch-observe.yml) | program=明确可执行文件，app=唯一标题；先确认无重复窗口 | 启动后等待窗口并观察；保留窗口。隔离编辑任务使用对应应用专用模板 |
+| [settings-apps-navigation](settings-apps-navigation.yml) | app=当前设置窗口的 HWND 选择器，start_page_anchor=起始页独有控件，apps_nav=左侧导航选择器，apps_page_anchor=应用页面独有控件 | 前台已打开的路径测点击和页面核验；冷启动先记录启动到就绪，再单独执行导航。验收前需探测真实选择器 |
+| [settings-open-home](settings-open-home.yml) | window_title=设置窗口标题匹配词 | 等待唯一可见窗口并核对前台。录入冷启动前确认系统设置未运行且无可见同名窗。窗口出现后按新 HWND 核验首页控件 |
 
 输入文件是普通 JSON/YAML，例如 `{"app":"hwnd:123","topic":"测试草稿","expected_date":"2026/9/29"}`。
 数字 HWND 仅示例，执行前重新观察并确认应用/进程/窗口类型。使用 flow-validate --file 模板 --inputs 输入预检，再 flow-run；无需额外 PS。

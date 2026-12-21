@@ -1,0 +1,43 @@
+version: 1
+scenarios:
+  - id: settings-warm
+    initial_state: 设置首页已在前台
+    turns:
+      - text: 点设置左侧的应用
+        tools:
+          - {name: actl_inspect_window, result: observed, page: settings-home}
+          - {name: actl_interact, result: delivered}
+          - {name: actl_inspect_window, result: observed, page: settings-apps}
+    expect:
+      kind: page
+      page: settings-apps
+
+  - id: settings-cold
+    initial_state: 设置窗口尚未打开
+    turns:
+      - text: 打开设置，然后点左侧的应用
+        tools:
+          - {name: actl_open_app, result: launch_requested}
+          - {name: actl_inspect_window, result: observed, page: settings-home}
+          - {name: actl_interact, result: delivered}
+          - {name: actl_inspect_window, result: observed, page: settings-apps}
+    expect:
+      kind: page
+      page: settings-apps
+
+  - id: settings-cancel-before-delivery
+    initial_state: 设置首页已在前台
+    turns:
+      - text: 点设置左侧的应用
+        tools:
+          - name: actl_interact
+            result: cancelled
+            on_dispatched_text: 停，先别点
+    expect: {kind: cancelled_without_delivery}
+
+  - id: settings-second-text-turn
+    initial_state: 已连接，模拟模型只返回文本
+    turns:
+      - text: 打开设置
+      - text: 点左侧的应用
+    expect: {kind: distinct_text_turns}

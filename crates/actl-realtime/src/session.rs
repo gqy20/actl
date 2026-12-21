@@ -1,5 +1,7 @@
 use super::*;
 
+const POST_ACTION_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
+
 pub fn serve_function_calls<S: Read + Write>(
     mut socket: WebSocket<S>,
     actl_bin: Option<&str>,
@@ -27,15 +29,39 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
 pub fn serve_session<S: Read + Write>(
     socket: &mut WebSocket<S>,
     actl_bin: Option<&str>,
-    mut display: Option<&mut RealtimeDisplayPublisher>,
+    display: Option<&mut RealtimeDisplayPublisher>,
     media: Option<MediaCapture>,
     notepad: Option<NotepadTrial>,
     window_session: Option<WindowSession>,
 ) -> Result<u64, String> {
-    let mut session = SessionResources {
+    let session = SessionResources {
         media,
         ..SessionResources::default()
     };
+    serve(socket, actl_bin, display, session, notepad, window_session)
+}
+
+pub fn serve_text_session<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    actl_bin: Option<&str>,
+    display: &mut RealtimeDisplayPublisher,
+    input: mpsc::Receiver<Result<String, String>>,
+) -> Result<u64, String> {
+    let session = SessionResources {
+        text_input: Some(input),
+        ..SessionResources::default()
+    };
+    serve(socket, actl_bin, Some(display), session, None, None)
+}
+
+fn serve<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    actl_bin: Option<&str>,
+    mut display: Option<&mut RealtimeDisplayPublisher>,
+    mut session: SessionResources,
+    notepad: Option<NotepadTrial>,
+    window_session: Option<WindowSession>,
+) -> Result<u64, String> {
     let outcome = run_session(
         socket,
         actl_bin,
@@ -58,7 +84,13 @@ struct SessionResources {
     accepted_screen_frames: u64,
     submitted_screen_frames: u64,
     pending_write: Option<notepad::PendingWrite>,
+    text_input: Option<mpsc::Receiver<Result<String, String>>>,
+    #[cfg(test)]
+    fixture_dispatch: Option<FixtureDispatch>,
 }
+
+#[cfg(test)]
+type FixtureDispatch = Box<dyn Fn(&Value) -> Option<notepad::PendingWrite>>;
 
 fn run_session<S: Read + Write>(
     socket: &mut WebSocket<S>,
@@ -75,7 +107,14 @@ fn run_session<S: Read + Write>(
         accepted_screen_frames,
         submitted_screen_frames,
         pending_write,
+        text_input,
+        #[cfg(test)]
+        fixture_dispatch,
     } = session;
+    let mut text_closed = false;
+    let text_deadline = text_input
+        .as_ref()
+        .map(|_| std::time::Instant::now() + std::time::Duration::from_secs(90));
     let mut handled = 0_u64;
     let capture_enabled = media.is_some();
     let mut screen_enabled = media.as_ref().is_some_and(|capture| capture.screen_enabled);
@@ -85,6 +124,7 @@ fn run_session<S: Read + Write>(
         .as_deref()
         .is_some_and(RealtimeDisplayPublisher::request_pending);
     let mut needs_response = false;
+    let mut wait_for_input = false;
     let mut discarded = false;
     let mut caption_dirty = false;
     let mut last_caption = std::time::Instant::now();
@@ -131,6 +171,8 @@ fn run_session<S: Read + Write>(
                 "pause" | "takeover" if !paused => {
                     paused = true;
                     needs_response = false;
+                    post_action_since = None;
+                    post_action_frame = None;
                     last_shared_frame = None;
                     if let Some(window_session) = &window_session {
                         window_session.invalidate_observation();
@@ -175,13 +217,14 @@ fn run_session<S: Read + Write>(
                             window_session.invalidate_observation();
                         }
                         if !next
-                            && let Some(write) = pending_write
-                                .as_ref()
-                                .filter(|write| write.tool == interaction::INTERACT)
+                            && let Some(write) = pending_write.as_ref().filter(|write| {
+                                matches!(write.tool, interaction::INTERACT | vision_decision::TOOL)
+                            })
                         {
                             write.cancel(display);
                         }
                         drop(visual_context.drain_for_turn());
+                        post_action_since = None;
                         post_action_frame = None;
                         screen_enabled = next;
                         media.set_screen(screen_enabled)?;
@@ -205,7 +248,56 @@ fn run_session<S: Read + Write>(
                 _ => {}
             }
         }
+        if let Some(input) = text_input.as_ref()
+            && let Some(display) = display.as_deref_mut()
+        {
+            if text_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                return Err("text session timed out waiting for input or tools to settle".into());
+            }
+            match input.try_recv() {
+                Ok(Ok(text)) if !paused && intake::stop_requested(&text) => {
+                    paused = true;
+                    needs_response = false;
+                    post_action_since = None;
+                    post_action_frame = None;
+                    discarded |= stop_from_input(
+                        socket,
+                        display,
+                        &window_session,
+                        &mut notepad,
+                        pending_write.as_ref(),
+                        response_active && !discarded,
+                    )?;
+                    display.record(
+                        "text_stop",
+                        "received",
+                        Value::Null,
+                        json!({"bytes":text.len()}),
+                        None,
+                        AuditMetrics::default(),
+                    );
+                }
+                Ok(Ok(text)) if !paused && !text.trim().is_empty() => {
+                    let [event, _] = text_input_events(&text);
+                    if let Some(id) = event["event_id"].as_str() {
+                        display.text_submitted(id, text.len());
+                    }
+                    send_event(socket, event)?;
+                    wait_for_input = false;
+                    needs_response = true;
+                }
+                Ok(Ok(_)) | Err(mpsc::TryRecvError::Empty) => {}
+                Ok(Err(error)) => return Err(error),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    text_closed = true;
+                }
+            }
+            if text_closed && pending_write.is_none() && !response_active && !needs_response {
+                return Ok(handled);
+            }
+        }
         if screen_enabled
+            && !paused
             && let Some(write) = pending_write.as_ref()
             && write.tool == interaction::INTERACT
             && write.ready()
@@ -293,6 +385,7 @@ fn run_session<S: Read + Write>(
                         }
                     }
                     let commit_id = commit_input(socket)?;
+                    wait_for_input = false;
                     needs_response |= !paused;
                     if let Some(display) = display.as_deref_mut() {
                         display.commit_audit(
@@ -309,7 +402,7 @@ fn run_session<S: Read + Write>(
                 if post_action_frame.is_none()
                     && post_action_since.is_some_and(|since| result.started >= since)
                     && result.exit_code == Some(0)
-                    && image_append_event(&result.jpeg).is_ok()
+                    && validate_screen_frame(&result.jpeg).is_ok()
                 {
                     post_action_frame = Some(result.jpeg);
                     continue;
@@ -336,33 +429,30 @@ fn run_session<S: Read + Write>(
                 }
             }
         }
-        if pending_write.as_ref().is_some_and(|write| {
-            write.ready()
-                && (write.cancelled()
-                    || (!response_active
-                        && (!screen_enabled
-                            || post_action_since
-                                .is_none_or(|since| since.elapsed().as_millis() >= 1200)
-                            || post_action_frame.is_some())))
-        }) && let Some(write) = pending_write.take()
+        if pending_write
+            .as_ref()
+            .is_some_and(|write| write.ready() && (write.cancelled() || !response_active))
+            && let Some(write) = pending_write.take()
             && let Some(display) = display.as_deref_mut()
         {
             let tool = write.tool;
             let cancelled = write.cancelled();
             let links = write.audit_links().clone();
-            let output = write.complete(cancelled, display);
-            let result = output["item"]["output"]
-                .as_str()
-                .and_then(|json| serde_json::from_str::<Value>(json).ok())
-                .unwrap_or_default();
+            let (result, output) = write.complete(cancelled, display);
             let review = result["code"] == "NEEDS_REVIEW";
-            post_action_since = None;
-            let post_frame = post_action_frame.take();
+            if cancelled || result["ok"] != true || result["verified"] == true {
+                post_action_since = None;
+                post_action_frame = None;
+            }
             if !cancelled {
                 display.note_activity(if review {
                     "等待核对"
                 } else if result["verified"] == true {
                     "操作已核验"
+                } else if tool == vision_decision::TOOL && result["status"] == "selected" {
+                    "已找到候选控件"
+                } else if tool == vision_decision::TOOL && result["status"] == "abstained" {
+                    "未找到可靠的目标"
                 } else if result["ok"] == true
                     && tool != interaction::INTERACT
                     && matches!(
@@ -383,7 +473,11 @@ fn run_session<S: Read + Write>(
                     if review {
                         "等待核对"
                     } else {
-                        "已收到操作结果"
+                        if tool == vision_decision::TOOL {
+                            "已收到视觉判断"
+                        } else {
+                            "已收到操作结果"
+                        }
                     },
                     tool,
                     &summary.to_string(),
@@ -403,11 +497,30 @@ fn run_session<S: Read + Write>(
                 None,
                 AuditMetrics::default(),
             );
-            if !cancelled {
-                if screen_enabled
-                    && !segment.active()
-                    && let Some(jpeg) = post_frame
-                {
+            if !cancelled && requires_fresh_input(&result) {
+                needs_response = false;
+                wait_for_input = true;
+                let summary =
+                    json!({"ok":false,"code":result["code"],"actl_code":result["actl_code"]});
+                display.publish(
+                    "listening",
+                    "等待新指令",
+                    tool,
+                    &summary.to_string(),
+                    "请确认当前窗口后再说",
+                );
+                continue;
+            }
+            needs_response |= !cancelled && !paused;
+        }
+        if pending_write.is_none()
+            && let Some(since) = post_action_since
+        {
+            if paused || !screen_enabled || segment.active() {
+                post_action_frame = None;
+                post_action_since = None;
+            } else if let Some(jpeg) = post_action_frame.take() {
+                if let Some(display) = display.as_deref_mut() {
                     send_audio(socket, &[0; 640])?;
                     send_screen_frame(socket, &jpeg)?;
                     let commit_id = commit_input(socket)?;
@@ -415,7 +528,7 @@ fn run_session<S: Read + Write>(
                     display.commit_audit(
                         commit_id,
                         "post_action_screen",
-                        json!({"synthetic_audio_chunks":1}),
+                        json!({"synthetic_audio_chunks":1,"frame_wait_ms":audit::ms(since)}),
                         false,
                     );
                     last_shared_frame = Some(std::time::Instant::now());
@@ -426,10 +539,28 @@ fn run_session<S: Read + Write>(
                         AuditMetrics::default(),
                     );
                 }
-                needs_response |= !paused;
+                post_action_since = None;
+            } else if since.elapsed() >= POST_ACTION_FRAME_WAIT {
+                if let Some(display) = display.as_deref_mut() {
+                    display.record(
+                        "screen_frame",
+                        "post_action_timeout",
+                        Value::Null,
+                        json!({"frame_wait_ms":audit::ms(since)}),
+                        None,
+                        AuditMetrics::default(),
+                    );
+                }
+                post_action_since = None;
             }
         }
-        if needs_response && !paused && !response_active && pending_write.is_none() {
+        if needs_response
+            && !wait_for_input
+            && !paused
+            && !response_active
+            && pending_write.is_none()
+            && post_action_since.is_none()
+        {
             send_control(socket, "response.create")?;
             needs_response = false;
             response_active = true;
@@ -453,6 +584,21 @@ fn run_session<S: Read + Write>(
         let kind = event["type"].as_str().unwrap_or_default();
         if let Some(display) = display.as_deref_mut() {
             display.publish_event(&event);
+            if paused && kind == "error" && event["error"]["code"] == "response_idle_timeout" {
+                display.state.caption.clear();
+                display.state.live_transcript.clear();
+                display.state.last_transcript.clear();
+                display.state.screen_enabled = None;
+                display.state.mic_enabled = None;
+                display.publish(
+                    "stopped",
+                    "会话已结束",
+                    "",
+                    "",
+                    "暂停超时，点击麦克风可重新开始",
+                );
+                return Ok(handled);
+            }
             if mic_enabled && kind == "conversation.item.input_audio_transcription.delta" {
                 display.state.live_transcript = intake::preview(&event);
                 caption_dirty = true;
@@ -467,18 +613,16 @@ fn run_session<S: Read + Write>(
                 if !paused && intake::stop_requested(transcript) {
                     paused = true;
                     needs_response = false;
-                    if let Some(scope) = &window_session {
-                        scope.invalidate_observation();
-                    }
-                    notepad.take();
-                    if let Some(write) = pending_write.as_ref() {
-                        write.cancel(display);
-                    }
-                    if response_active && !discarded {
-                        send_control(socket, "response.cancel")?;
-                        display.response_cancel_sent();
-                        discarded = true;
-                    }
+                    post_action_since = None;
+                    post_action_frame = None;
+                    discarded |= stop_from_input(
+                        socket,
+                        display,
+                        &window_session,
+                        &mut notepad,
+                        pending_write.as_ref(),
+                        response_active && !discarded,
+                    )?;
                     display.note_activity("收到语音停止指令");
                     display.record(
                         "voice_stop",
@@ -488,7 +632,6 @@ fn run_session<S: Read + Write>(
                         None,
                         AuditMetrics::default(),
                     );
-                    display.publish("paused", "操作已暂停", "", "", "");
                 }
             }
         }
@@ -502,7 +645,7 @@ fn run_session<S: Read + Write>(
         if kind == "response.created" {
             response_active = true;
         }
-        if paused || discarded {
+        if paused || discarded || wait_for_input {
             if kind == "response.function_call_arguments.done"
                 && let Some(display) = display.as_deref_mut()
             {
@@ -510,7 +653,7 @@ fn run_session<S: Read + Write>(
                     "tool_call",
                     "cancelled",
                     display.response_links(Some(&event)),
-                    json!({"reason":"session_paused_or_discarded"}),
+                    json!({"reason":if wait_for_input {"waiting_for_fresh_input"} else {"session_paused_or_discarded"}}),
                     None,
                     AuditMetrics::default(),
                 );
@@ -545,6 +688,7 @@ fn run_session<S: Read + Write>(
                 Some(window_actions::OPEN) => "正在打开应用",
                 Some(window_actions::FOCUS) => "正在切换窗口",
                 Some(window_actions::CLOSE) => "正在关闭窗口",
+                Some(window_actions::SETTINGS_APPS) => "正在打开设置中的应用页",
                 Some(interaction::INSPECT) => "正在读取当前窗口",
                 Some(interaction::INTERACT) => "正在操作当前窗口",
                 _ => "正在处理工具请求",
@@ -568,7 +712,7 @@ fn run_session<S: Read + Write>(
                 || window_action.is_some()
                 || display.is_some())
         {
-            if pending_write.is_some() {
+            if pending_write.is_some() || post_action_since.is_some() {
                 let call_id = event["call_id"]
                     .as_str()
                     .ok_or("function call is missing call_id")?;
@@ -587,7 +731,15 @@ fn run_session<S: Read + Write>(
                     function_call_output(call_id, json!({"ok":false,"code":"WRITE_PENDING"})),
                 )?;
             } else {
-                let started = if let Some(tool) = window_action {
+                #[cfg(test)]
+                let fixture = fixture_dispatch
+                    .as_ref()
+                    .and_then(|dispatch| dispatch(&event));
+                #[cfg(not(test))]
+                let fixture = None;
+                let started = if let Some(write) = fixture {
+                    Ok(write)
+                } else if let Some(tool) = window_action {
                     let call_id = event["call_id"]
                         .as_str()
                         .ok_or("function call is missing call_id")?;
@@ -601,8 +753,9 @@ fn run_session<S: Read + Write>(
                             &event,
                             call_id,
                             screen_enabled
-                                && last_shared_frame
-                                    .is_some_and(|seen| seen.elapsed().as_secs() < 8),
+                                && (tool == vision_decision::TOOL
+                                    || last_shared_frame
+                                        .is_some_and(|seen| seen.elapsed().as_secs() < 8)),
                         ),
                         None => Err(function_call_output(
                             call_id,
@@ -631,11 +784,12 @@ fn run_session<S: Read + Write>(
                         *pending_write = Some(write);
                     }
                     Err(output) => {
+                        let result = output["item"]["output"]
+                            .as_str()
+                            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                            .unwrap_or_default();
+                        wait_for_input = display.is_some() && requires_fresh_input(&result);
                         if let Some(display) = display.as_deref_mut() {
-                            let result = output["item"]["output"]
-                                .as_str()
-                                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                                .unwrap_or_default();
                             let links = display.response_links(Some(&event));
                             display.record(
                                 "tool_call",
@@ -647,9 +801,18 @@ fn run_session<S: Read + Write>(
                                 AuditMetrics::default(),
                             );
                             display.continue_after(&links);
+                            if wait_for_input {
+                                display.publish(
+                                    "listening",
+                                    "等待新指令",
+                                    "",
+                                    &result.to_string(),
+                                    "请确认当前窗口后再说",
+                                );
+                            }
                         }
                         send_event(socket, output)?;
-                        needs_response = true;
+                        needs_response = !wait_for_input;
                     }
                 }
             }
@@ -705,6 +868,7 @@ impl SessionResources {
             accepted_screen_frames,
             submitted_screen_frames,
             pending_write,
+            ..
         } = self;
         if let Some(write) = pending_write.take() {
             let _ = write.complete(true, display);
@@ -734,6 +898,53 @@ impl SessionResources {
     }
 }
 
+fn stop_from_input<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    display: &mut RealtimeDisplayPublisher,
+    window_session: &Option<WindowSession>,
+    notepad: &mut Option<NotepadTrial>,
+    pending: Option<&notepad::PendingWrite>,
+    cancel_response: bool,
+) -> Result<bool, String> {
+    if let Some(scope) = window_session {
+        scope.invalidate_observation();
+    }
+    notepad.take();
+    if let Some(write) = pending {
+        write.cancel(display);
+    }
+    if cancel_response {
+        send_control(socket, "response.cancel")?;
+        display.response_cancel_sent();
+    }
+    display.publish("paused", "操作已暂停", "", "", "");
+    Ok(cancel_response)
+}
+
+fn requires_fresh_input(result: &Value) -> bool {
+    ["code", "actl_code"].into_iter().any(|key| {
+        matches!(
+            result[key].as_str(),
+            Some(
+                "PROTOCOL"
+                    | "OBSERVATION_FAILED"
+                    | "TARGET_CHANGED"
+                    | "WINDOW_SESSION_UNAVAILABLE"
+                    | "ABORTED"
+                    | "RESULT_UNCERTAIN"
+                    | "NEEDS_REVIEW"
+                    | "APP_NOT_REGISTERED"
+                    | "NOT_FOUND"
+                    | "VISUAL_DECISION_FAILED"
+                    | "VISUAL_CAPTURE_FAILED"
+                    | "VISUAL_DECISION_UNAVAILABLE"
+                    | "VISUAL_DECISION_ALREADY_USED"
+                    | "VISUAL_CANDIDATES_AMBIGUOUS"
+            )
+        )
+    })
+}
+
 fn send_control<S: Read + Write>(socket: &mut WebSocket<S>, kind: &str) -> Result<(), String> {
     socket
         .send(Message::Text(json!({"type":kind}).to_string().into()))
@@ -747,10 +958,91 @@ fn send_event<S: Read + Write>(socket: &mut WebSocket<S>, event: Value) -> Resul
 }
 
 #[cfg(test)]
+mod text_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn tool_result_is_sent_before_waiting_for_post_action_screen() {
+        for verified in [false, true] {
+            let root = env::temp_dir().join(actl_core::new_snapshot_id());
+            let paths = actl_core::state::SignalPaths::at(&root);
+            let mut display = RealtimeDisplayPublisher::new("fixture");
+            display.paths = paths.clone();
+            let id = display.session_id().to_owned();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (media, screen) = media::test_screen_capture();
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut socket = tungstenite::accept(stream).unwrap();
+                send_event(
+                    &mut socket,
+                    json!({"type":"response.created","response":{"id":"fixture"}}),
+                )
+                .unwrap();
+                send_event(
+                    &mut socket,
+                    json!({"type":"response.function_call_arguments.done",
+                    "name":interaction::INTERACT,"call_id":"configured-action","arguments":"{}"}),
+                )
+                .unwrap();
+                send_event(&mut socket, json!({"type":"response.done","response":{"id":"fixture","status":"completed"}})).unwrap();
+                let output = read_json(&mut socket).unwrap();
+                assert_eq!(output["item"]["call_id"], "configured-action");
+                if !verified {
+                    screen
+                        .send(ScreenCaptureResult {
+                            started: std::time::Instant::now(),
+                            jpeg: vec![0xff, 0xd8, 0xff, 0xd9],
+                            exit_code: Some(0),
+                            stderr: String::new(),
+                            error: None,
+                        })
+                        .unwrap();
+                    for kind in [
+                        "input_audio_buffer.append",
+                        "input_image_buffer.append",
+                        "input_audio_buffer.commit",
+                    ] {
+                        assert_eq!(read_json(&mut socket).unwrap()["type"], kind);
+                    }
+                }
+                assert_eq!(read_json(&mut socket).unwrap()["type"], "response.create");
+                paths.request_realtime(&id, "stop").unwrap();
+                let _ = read_json(&mut socket);
+            });
+            let (mut socket, _) = tungstenite::connect(format!("ws://{address}")).unwrap();
+            set_read_timeout(&mut socket, Duration::from_millis(20)).unwrap();
+            let session = SessionResources {
+                media: Some(media),
+                fixture_dispatch: Some(Box::new(move |event| {
+                    Some(notepad::PendingWrite::spawn(
+                        event["call_id"].as_str().unwrap(),
+                        interaction::INTERACT,
+                        None,
+                        move |_| json!({"ok":true,"verified":verified}),
+                    ))
+                })),
+                ..SessionResources::default()
+            };
+            assert_eq!(
+                serve(&mut socket, None, Some(&mut display), session, None, None).unwrap(),
+                1
+            );
+            drop(socket);
+            server.join().unwrap();
+            drop(display);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
 
     #[test]
     fn continuous_speech_is_committed_and_voice_pause_keeps_the_mic() {
@@ -918,6 +1210,48 @@ mod tests {
                 .all(|pair| pair[0]["seq"].as_u64() < pair[1]["seq"].as_u64()
                     && pair[0]["elapsed_ms"].as_u64() <= pair[1]["elapsed_ms"].as_u64())
         );
+        drop(display);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn protocol_failure_waits_for_fresh_input_instead_of_requesting_continuation() {
+        let root = env::temp_dir().join(event_id("actl-protocol-stop"));
+        let paths = actl_core::state::SignalPaths::at(&root);
+        let mut display = RealtimeDisplayPublisher::new("fixture");
+        display.paths = paths.clone();
+        let id = display.session_id().to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(250)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            send_event(
+                &mut socket,
+                json!({"type":"response.function_call_arguments.done",
+                "call_id":"missing-anchor","name":"actl_front_report","arguments":"{}"}),
+            )
+            .unwrap();
+            let output = read_json(&mut socket).unwrap();
+            let result: Value =
+                serde_json::from_str(output["item"]["output"].as_str().unwrap()).unwrap();
+            assert_eq!(result["code"], "PROTOCOL");
+            assert!(read_json(&mut socket).is_err());
+            assert_eq!(paths.read_realtime().unwrap().stage, "等待新指令");
+            paths.request_realtime(&id, "stop").unwrap();
+            let _ = read_json(&mut socket);
+        });
+        let (mut socket, _) = tungstenite::connect(format!("ws://{address}")).unwrap();
+        set_read_timeout(&mut socket, Duration::from_millis(30)).unwrap();
+        assert_eq!(
+            serve_function_calls_with_display(&mut socket, None, Some(&mut display)).unwrap(),
+            1
+        );
+        drop(socket);
+        server.join().unwrap();
         drop(display);
         fs::remove_dir_all(root).unwrap();
     }

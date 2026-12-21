@@ -21,6 +21,7 @@ mod intake;
 mod interaction;
 mod media;
 mod notepad;
+mod vision_decision;
 mod window_actions;
 pub use media::{MediaCapture, spawn_media, spawn_media_capture};
 use media::{MediaDiagnostic, ScreenCaptureResult};
@@ -557,6 +558,9 @@ fn open_qwen(
     if window_actions_enabled && let Some(tools) = session["session"]["tools"].as_array_mut() {
         tools.extend(window_actions::schemas());
         tools.extend(interaction::schemas());
+        if vision_decision::key().is_some() {
+            tools.push(vision_decision::schema());
+        }
     }
     socket
         .send(Message::Text(session.to_string().into()))
@@ -589,7 +593,7 @@ fn open_qwen(
 mod session;
 pub use session::{
     serve_function_calls, serve_function_calls_with_display,
-    serve_function_calls_with_display_and_media, serve_session,
+    serve_function_calls_with_display_and_media, serve_session, serve_text_session,
 };
 
 fn process_screen_capture(
@@ -597,7 +601,7 @@ fn process_screen_capture(
     gate: &mut ScreenFrameGate,
     display: Option<&mut RealtimeDisplayPublisher>,
 ) -> Option<Vec<u8>> {
-    let valid_jpeg = image_append_event(&result.jpeg).is_ok();
+    let valid_jpeg = validate_screen_frame(&result.jpeg).is_ok();
     if let Some(display) = display.filter(|d| !valid_jpeg || d.audit.verbose) {
         display.record("screen_capture", if valid_jpeg { "captured" } else { "rejected" },
             Value::Null, json!({"bytes":result.jpeg.len(), "exit_code":result.exit_code,
@@ -642,13 +646,18 @@ pub fn audio_append_event(pcm: &[u8]) -> Value {
     })
 }
 
-pub fn image_append_event(jpeg: &[u8]) -> Result<Value, String> {
+fn validate_screen_frame(jpeg: &[u8]) -> Result<(), &'static str> {
     if jpeg.len() > 190 * 1024 {
-        return Err("screen frame exceeds the 190 KiB raw image budget".to_string());
+        return Err("screen frame exceeds the 190 KiB raw image budget");
     }
     if !is_jpeg(jpeg) {
-        return Err("screen frame must be JPEG data".to_string());
+        return Err("screen frame must be JPEG data");
     }
+    Ok(())
+}
+
+pub fn image_append_event(jpeg: &[u8]) -> Result<Value, String> {
+    validate_screen_frame(jpeg)?;
     Ok(json!({
         "event_id": event_id("image"),
         "type": "input_image_buffer.append",
@@ -667,7 +676,7 @@ pub fn response_create_event() -> Value {
 pub fn text_input_events(text: &str) -> [Value; 2] {
     [
         json!({
-            "event_id": event_id("text"),
+            "event_id": format!("text_{}", actl_core::new_snapshot_id()),
             "type": "conversation.item.create",
             "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
         }),
@@ -850,8 +859,8 @@ pub fn local_tools() -> Vec<Value> {
             "List local windows and monitor topology",
             json!({"type":"object","properties":{},"additionalProperties":false}),
         ),
-        ("actl_snapshot", "Read a fresh local desktop snapshot", json!({"type":"object","properties":{},"additionalProperties":false})),
-        ("actl_front_report", "Read the local foreground window and modal state", json!({"type":"object","properties":{},"additionalProperties":false})),
+        ("actl_snapshot", "Read the foreground window or a window from the latest list", json!({"type":"object","properties":{"hwnd":{"type":"integer","minimum":1}},"additionalProperties":false})),
+        ("actl_front_report", "Read modal state for a window from the latest list. Supply its HWND.", json!({"type":"object","properties":{"hwnd":{"type":"integer","minimum":1}},"required":["hwnd"],"additionalProperties":false})),
         ("actl_get", "Read a property of an element bound to a window and a local snapshot", json!({"type":"object","properties":{"ref":{"type":"string"},"hwnd":{"type":"integer"},"snapshot":{"type":"string"},"property":{"type":"string"}},"required":["ref","hwnd","snapshot","property"],"additionalProperties":false})),
     ].into_iter().map(|(name, description, parameters)| json!({"type":"function","function":{"name":name,"description":description,"parameters":parameters}})).collect()
 }
@@ -869,11 +878,33 @@ fn local_arguments(call: &FunctionCall) -> Result<Vec<String>, String> {
             vec!["list-windows".to_string(), "--native".to_string()]
         }
         "actl_snapshot" if call.arguments == json!({}) => {
-            ["snapshot", "--skeleton", "--depth", "8", "--limit", "100"]
-                .map(String::from)
-                .to_vec()
+            vec!["snapshot".into(), "--skeleton".into()]
         }
-        "actl_front_report" if call.arguments == json!({}) => vec!["front-report".to_string()],
+        "actl_snapshot" | "actl_front_report" => {
+            let hwnd = call.arguments["hwnd"]
+                .as_u64()
+                .filter(|hwnd| (1..=isize::MAX as u64).contains(hwnd))
+                .filter(|_| {
+                    call.arguments
+                        .as_object()
+                        .is_some_and(|args| args.len() == 1)
+                })
+                .ok_or("expected a valid window handle as hwnd")?;
+            if call.name == "actl_snapshot" {
+                vec![
+                    "snapshot".into(),
+                    "--skeleton".into(),
+                    "--hwnd".into(),
+                    hwnd.to_string(),
+                ]
+            } else {
+                vec![
+                    "front-report".into(),
+                    "--app".into(),
+                    format!("hwnd:{hwnd}"),
+                ]
+            }
+        }
         "actl_get" => {
             let object = call
                 .arguments
@@ -1054,6 +1085,10 @@ fn start_read_tool(
 }
 
 pub fn function_call_output(call_id: &str, output: Value) -> Value {
+    function_call_output_ref(call_id, &output)
+}
+
+fn function_call_output_ref(call_id: &str, output: &Value) -> Value {
     json!({"type":"conversation.item.create","item":{"type":"function_call_output","call_id":call_id,"output":output.to_string()}})
 }
 
@@ -1142,6 +1177,29 @@ mod tests {
             arguments: json!({}),
         };
         assert!(dispatch_local(&call, Some("does-not-exist")).is_err());
+    }
+
+    #[test]
+    fn realtime_observation_arguments_match_cli_contract() {
+        let args = |name: &str, arguments| {
+            local_arguments(&FunctionCall {
+                name: name.into(),
+                arguments,
+            })
+        };
+        assert_eq!(
+            args("actl_snapshot", json!({})).unwrap(),
+            ["snapshot", "--skeleton"]
+        );
+        assert_eq!(
+            args("actl_snapshot", json!({"hwnd":42})).unwrap(),
+            ["snapshot", "--skeleton", "--hwnd", "42"]
+        );
+        assert_eq!(
+            args("actl_front_report", json!({"hwnd":42})).unwrap(),
+            ["front-report", "--app", "hwnd:42"]
+        );
+        assert!(args("actl_front_report", json!({})).is_err());
     }
 
     #[test]

@@ -1,0 +1,27 @@
+version: 1
+name: 进入 Windows 设置的应用页面
+handoff: {approval: once_per_run}
+inputs:
+  app: {}
+  start_page_anchor: {}
+  apps_nav:
+    default: 'uia:{"match":{"role":"ListItem","name":"应用"},"within":{"id":"MenuItemsHost"}}'
+  apps_page_anchor:
+    default: 'uia:{"match":{"role":"Button","name":"应用"},"within":{"id":"PART_ItemsRepeater"}}'
+steps:
+  - id: settings-ready
+    title: 核对已绑定的设置窗口仍在前台
+    run:
+      command: verify-window
+      args: [--app, {input: app}, --state, foreground]
+  - id: apps-page
+    title: 点击应用并确认页面就绪
+    before:
+      command: verify
+      args: [--exists, {input: start_page_anchor}, --app, {input: app}]
+    run:
+      command: click
+      args: [{input: apps_nav}, --app, {input: app}]
+    verify:
+      command: wait
+      args: [--element, {input: apps_page_anchor}, --stable, --app, {input: app}, --timeout, '10000']

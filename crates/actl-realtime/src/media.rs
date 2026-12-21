@@ -395,6 +395,14 @@ pub(crate) fn test_capture() -> (MediaCapture, audio::Producer) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_screen_capture() -> (MediaCapture, SyncSender<ScreenCaptureResult>) {
+    let (mut media, _) = test_capture();
+    media.screen_enabled = true;
+    let screen = media.screen_tx.clone();
+    (media, screen)
+}
+
+#[cfg(test)]
 mod streaming_tests {
     use super::*;
 

@@ -443,7 +443,7 @@ impl PendingWrite {
         mut self,
         cancelled: bool,
         display: &mut RealtimeDisplayPublisher,
-    ) -> Value {
+    ) -> (Value, Value) {
         if cancelled {
             self.cancel(display);
         }
@@ -458,7 +458,7 @@ impl PendingWrite {
             .get()
             .and_then(|at| finished.checked_duration_since(*at))
             .map(|elapsed| elapsed.as_millis() as u64);
-        let output = function_call_output(&self.call_id, result.clone());
+        let output = function_call_output_ref(&self.call_id, &result);
         let item_counts: serde_json::Map<String, Value> =
             ["windows", "elements", "dialogs", "candidates", "steps"]
                 .iter()
@@ -484,13 +484,17 @@ impl PendingWrite {
                 "cancel_requested":self.cancelled_at.get().is_some(),"cancel_to_settled_ms":cancel_to_settled_ms,
                 "dispatch_to_settled_ms":finished.duration_since(self.started).as_millis() as u64,
                 "settled_to_result_ms":audit::ms(finished),
+                "decision_provider_ms":result["provider_ms"].as_u64(),
+                "decision_image_bytes":result["image_bytes"].as_u64(),
+                "decision_confidence":result["confidence"].as_f64(),
+                "decision_abstain":audit::identifier(result["abstain"].as_str()),
                 "output_bytes":output["item"]["output"].as_str().map(str::len),
                 "native_calls":children}),
             None, AuditMetrics::default());
         if !cancelled {
             display.continue_after(&links);
         }
-        output
+        (result, output)
     }
 }
 
@@ -505,6 +509,7 @@ fn result_status(tool: &str, result: &Value) -> &'static str {
                 | "actl_snapshot"
                 | "actl_front_report"
                 | interaction::INSPECT
+                | vision_decision::TOOL
         ) {
             "observed"
         } else {

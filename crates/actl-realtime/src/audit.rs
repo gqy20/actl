@@ -43,6 +43,7 @@ struct Request {
     segment_ids: Vec<u64>,
     segment_count: usize,
     last_user_commit: Option<Instant>,
+    text_id: Option<String>,
     continuation: Option<Value>,
     response_id: Option<String>,
     first_output: bool,
@@ -62,6 +63,7 @@ pub(super) struct Audit {
     response_segments: Vec<Segment>,
     response_segment_count: usize,
     last_user_commit: Option<Instant>,
+    pending_text_id: Option<String>,
     request: Option<Request>,
     continuation: Option<Value>,
     event_counts: BTreeMap<String, u64>,
@@ -84,6 +86,7 @@ impl Default for Audit {
             response_segments: Vec::new(),
             response_segment_count: 0,
             last_user_commit: None,
+            pending_text_id: None,
             request: None,
             continuation: None,
             event_counts: BTreeMap::new(),
@@ -230,6 +233,19 @@ impl RealtimeDisplayPublisher {
         self.audit.request.is_some()
     }
 
+    pub(crate) fn text_submitted(&mut self, id: &str, bytes: usize) {
+        self.audit.last_user_commit = Some(Instant::now());
+        self.audit.pending_text_id = Some(id.to_owned());
+        self.record(
+            "text_input",
+            "submitted",
+            json!({"text_id":id}),
+            json!({"bytes":bytes}),
+            None,
+            AuditMetrics::default(),
+        );
+    }
+
     pub fn mark_request(&mut self) {
         self.audit.next_request += 1;
         self.audit.request = Some(Request {
@@ -243,6 +259,7 @@ impl RealtimeDisplayPublisher {
                 .collect(),
             segment_count: std::mem::take(&mut self.audit.response_segment_count),
             last_user_commit: self.audit.last_user_commit.take(),
+            text_id: self.audit.pending_text_id.take(),
             continuation: self.audit.continuation.take(),
             response_id: None,
             first_output: false,
@@ -293,6 +310,9 @@ impl RealtimeDisplayPublisher {
             links.insert("request_id".into(), json!(request.id));
             links.insert("segment_ids".into(), json!(request.segment_ids));
             links.insert("segment_count".into(), json!(request.segment_count));
+            if let Some(id) = &request.text_id {
+                links.insert("text_id".into(), json!(id));
+            }
             if let Some(continuation) = &request.continuation {
                 links.insert("continuation_of".into(), continuation.clone());
             }
@@ -424,8 +444,13 @@ impl RealtimeDisplayPublisher {
         }
         if kind == "response.function_call_arguments.done" {
             let links = self.response_links(Some(event));
+            let target_hwnd = event["arguments"]
+                .as_str()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|args| args["window"]["hwnd"].as_u64().or(args["hwnd"].as_u64()));
             self.record("tool_call", "queued", links,
-                json!({"tool":identifier(event["name"].as_str()), "commit_to_tool_call_ms":self.audit.request.as_ref().and_then(|r| r.last_user_commit).map(ms),
+                json!({"tool":identifier(event["name"].as_str()), "target_hwnd":target_hwnd, "commit_to_tool_call_ms":self.audit.request.as_ref().and_then(|r| r.last_user_commit).map(ms),
+                       "text_to_tool_call_ms":self.audit.request.as_ref().filter(|r| r.text_id.is_some()).and_then(|r| r.last_user_commit).map(ms),
                        "request_to_tool_call_ms":self.audit.request.as_ref().map(|r| ms(r.started))}),
                 None, AuditMetrics::default());
         } else if kind == "response.done" {

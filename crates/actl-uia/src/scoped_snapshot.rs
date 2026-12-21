@@ -36,7 +36,7 @@ pub fn capture(
     let mut nodes = Vec::new();
     let mut element_identities = Vec::new();
     let (truncation_reasons, materialization) =
-        crate::window::append_observed(observed, &mut nodes, &mut element_identities)?;
+        crate::window::append_observed(observed, &mut nodes, Some(&mut element_identities))?;
     ensure_identity(
         &identity,
         &crate::identity::observed_identity_strict(&located.element)?,
