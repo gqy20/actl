@@ -20,6 +20,7 @@ pub enum Mode {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
+    pub realtime_motion: Option<RealtimeMotion>,
     pub mode: Mode,
     pub control: Control,
     /// 按钮的人类文案,按暂停上下文差异化(重试/核验/检查);
@@ -33,6 +34,14 @@ pub struct View {
     pub second: [String; 3],
     /// 运行中调用的进行时长 mm:ss(等宽数字,槽内字符数稳定)。
     pub elapsed: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RealtimeMotion {
+    Pending,
+    Capture,
+    Playback,
+    Still,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +59,7 @@ impl Control {
             Self::Pause { .. } => "暂停任务",
             Self::Continue { .. } => "检查并继续",
             Self::RealtimePause { .. } => "暂停会话",
-            Self::RealtimeTakeover { .. } => "接管桌面",
+            Self::RealtimeTakeover { .. } => "继续会话",
             Self::RealtimeStart => "开始实时会话",
             Self::Details => "查看状态与原因",
         }
@@ -58,9 +67,15 @@ impl Control {
 }
 
 pub fn with_realtime(paths: &actl_core::state::SignalPaths, mut view: View) -> View {
-    let Some(state) = paths.read_realtime() else {
+    let Some(state) = paths.read_realtime().filter(|state| state.is_active()) else {
         return view;
     };
+    view.realtime_motion = Some(match state.status.as_str() {
+        "connecting" | "media_starting" | "thinking" | "stopping" => RealtimeMotion::Pending,
+        "hearing" => RealtimeMotion::Capture,
+        "answering" => RealtimeMotion::Playback,
+        _ => RealtimeMotion::Still,
+    });
     view.mode = match state.status.as_str() {
         "connecting" | "working" => Mode::Running,
         "paused" => Mode::Paused,
@@ -97,7 +112,8 @@ pub fn with_realtime(paths: &actl_core::state::SignalPaths, mut view: View) -> V
         },
     ];
     view.control = match state.status.as_str() {
-        "connecting" | "listening" | "working" => Control::RealtimePause {
+        "connecting" | "connected" | "media_starting" | "media_error" | "listening" | "hearing"
+        | "thinking" | "answering" | "working" | "stopping" => Control::RealtimePause {
             session_id: state.session_id,
         },
         "paused" => Control::RealtimeTakeover {
@@ -210,16 +226,9 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
             Mode::Idle
         };
         return View {
-            control: if mode == Mode::Idle {
-                Control::RealtimeStart
-            } else {
-                Control::Details
-            },
-            control_hint: if mode == Mode::Idle {
-                Control::RealtimeStart.label().into()
-            } else {
-                Control::Details.label().into()
-            },
+            realtime_motion: None,
+            control: Control::Details,
+            control_hint: Control::Details.label().into(),
             mode,
             label: if stop_ms.is_some() {
                 "已请求停止"
@@ -239,7 +248,7 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
                     "已请求停止\n等待当前操作结束"
                 }
             } else {
-                "准备开始\n点击右侧麦克风开始实时会话"
+                "准备开始\n点击麦克风开始实时会话"
             }
             .into(),
             second: ["ACTL".into(), "准备开始".into(), "右键托盘更多".into()],
@@ -664,6 +673,7 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
         ]
     };
     View {
+        realtime_motion: None,
         mode,
         control,
         control_hint,

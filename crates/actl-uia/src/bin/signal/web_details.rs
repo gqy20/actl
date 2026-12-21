@@ -53,7 +53,7 @@ fn parse_message(source: &str, json: &str) -> Option<Message> {
             .map(|h| Message::Height(h as i32)),
         "command" => {
             let command = value["command"].as_str()?.to_string();
-            if !matches!(command.as_str(), "primary" | "stop" | "tab") {
+            if !matches!(command.as_str(), "primary" | "stop" | "tab" | "screen") {
                 return None;
             }
             Some(Message::Command(command))

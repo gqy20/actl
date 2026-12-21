@@ -32,8 +32,8 @@ use windows::{
 
 const CONTROLS: &[(i32, &str, i32, i32, i32, i32)] = &[
     (102, "●  ACTL", 24, 20, 412, 32),
-    (16, "最小化", 448, 20, 40, 32),
-    (15, "退出", 496, 20, 40, 32),
+    (16, "最小化", 328, 8, 40, 32),
+    (15, "关闭", 376, 8, 40, 32),
     (103, "正在读取状态", 24, 72, 512, 32),
     (100, "正在读取流程状态", 24, 112, 512, 32),
     (101, "", 24, 272, 512, 44),
@@ -100,7 +100,7 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
     } else {
         text_height(hwnd, 100, dpi, (monitor_height - 300).clamp(32, 216))
     };
-    let mut next = (if web { 64 } else { 112 }) + body_height + 12;
+    let mut next = (if web { 0 } else { 112 }) + body_height + 12;
     let feedback_y = next;
     if !web && has_feedback(hwnd) {
         next += text_height(hwnd, 101, dpi, 64) + 12;
@@ -140,8 +140,8 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
         None,
         0,
         0,
-        px(560),
-        px(footer_y + 56),
+        px(if web { 440 } else { 560 }),
+        px(if web { body_height } else { footer_y + 56 }),
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
     );
     super::frame::update(hwnd, dpi);
@@ -150,7 +150,7 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
         RECT {
             left: px(24),
             top: 0,
-            right: px(536),
+            right: px(416),
             bottom: px(body_height),
         },
     );
@@ -290,7 +290,7 @@ unsafe fn refresh(hwnd: HWND) {
     refresh_with(hwnd, &paths, id);
 }
 
-fn reap_realtime_child(paths: &SignalPaths) {
+pub(super) fn reap_realtime_child(paths: &SignalPaths) {
     let exited = REALTIME_CHILD.with(|slot| {
         let mut child = slot.borrow_mut();
         let Some(process) = child.as_mut() else {
@@ -307,7 +307,7 @@ fn reap_realtime_child(paths: &SignalPaths) {
     });
     if exited
         && let Some(mut state) = paths.read_realtime()
-        && state.status != "stopped"
+        && state.is_active()
     {
         state.status = "stopped".into();
         state.stage = "Realtime 会话已退出".into();
@@ -320,6 +320,7 @@ fn reap_realtime_child(paths: &SignalPaths) {
 unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeDisplayState) {
     let paused = realtime.status == "paused";
     let stopped = realtime.status == "stopped";
+    let stopping = realtime.status == "stopping";
     let title = if realtime.title.is_empty() {
         "Realtime 会话"
     } else {
@@ -338,7 +339,7 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     );
     body.push_str(&format!("\n{}", usage));
     let records = if realtime.function_call.is_empty() {
-        "暂无 function call".to_string()
+        String::new()
     } else {
         format!(
             "function call：{}\r\nactl 结果：{}",
@@ -379,10 +380,11 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
     );
     let _ = EnableWindow(GetDlgItem(Some(hwnd), 12).unwrap_or_default(), !stopped);
     let json = serde_json::json!({
-        "version":1, "title":title, "status":realtime.stage, "tone":if stopped {"error"} else if paused {"waiting"} else {"working"},
+        "version":1, "view":"realtime", "title":title, "status":realtime.stage, "tone":if stopped {"error"} else if paused {"waiting"} else {"working"},
         "body":body, "records":records, "diagnostics":diagnostic, "feedback":realtime.feedback,
-        "primary":if paused {"接管桌面"} else {"暂停"}, "primaryEnabled":!stopped,
-        "stop":if stopped {"已停止"} else {"停止"}, "shortcut":if stopped {""} else {"Ctrl+Alt+F12"}
+        "primary":if paused {"继续"} else {"暂停"}, "primaryEnabled":!stopped && !stopping && realtime.status != "connecting",
+        "stop":if stopping {"停止中"} else {"停止"}, "shortcut":if stopped {""} else {"Ctrl+Alt+F12"},
+        "phase":realtime.status, "caption":realtime.caption, "screenEnabled":realtime.screen_enabled
     }).to_string();
     super::web_details::tick(hwnd, &json);
     for id in [10, 11, 12, 13, 14, 17, 18, 100, 101, 103, 104, 106, 107] {
@@ -392,7 +394,7 @@ unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeD
 }
 
 pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&str>) {
-    if let Some(realtime) = paths.read_realtime() {
+    if let Some(realtime) = paths.read_realtime().filter(|state| state.is_active()) {
         refresh_realtime(hwnd, &realtime);
         return;
     }
@@ -441,7 +443,15 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
     } else {
         local_error
     };
-    let feedback = super::ui_text::feedback(&message, status);
+    let mut feedback = super::ui_text::feedback(&message, status);
+    if feedback.is_empty()
+        && id.is_none()
+        && let Some(state) = paths
+            .read_realtime()
+            .filter(|state| state.status == "failed")
+    {
+        feedback = state.feedback;
+    }
     let backend_error = super::web_details::error(hwnd);
     // React 页面是唯一详情渲染层，WebView2 故障只进入诊断数据，不切回原生控件。
     set_text(hwnd, 101, &feedback);
@@ -549,9 +559,9 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         .as_ref()
         .map(|s| super::ui_text::step_records(s, plan.as_ref()))
         .unwrap_or_else(|| "步骤记录暂不可读。".into());
-    let start_realtime = id.is_none() && paths.read_realtime().is_none();
+    let start_realtime = id.is_none();
     let primary_label = if start_realtime {
-        "🎙 开始"
+        "开始会话"
     } else if running {
         if pause_pending {
             "正在暂停"
@@ -575,7 +585,7 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         ""
     };
     let json = serde_json::json!({
-        "version":1, "title":"● ACTL", "status":status_line,
+        "version":1, "view":start_realtime.then_some("idle"), "title":"● ACTL", "status":status_line,
         "tone":if stopped { "error" } else { match status { Some("completed") => "done", Some("running") => "working", Some("paused" | "needs_review") => "waiting", Some("failed" | "stopped") => "error", _ => "neutral" } },
         "body":summary.body, "records":records, "diagnostics":diagnostic.replace("\r\n", "\n"), "feedback":feedback,
         "primary":primary_label, "primaryEnabled":start_realtime || (running && !pause_pending) || (resumable && ready && !resume_pending),
@@ -602,7 +612,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 && command != "tab"
             {
                 let paths = SignalPaths::default();
-                let result = if command == "stop" {
+                let result = if command == "screen" {
+                    paths
+                        .read_realtime()
+                        .filter(|state| {
+                            state.is_active()
+                                && state.status != "paused"
+                                && state.status != "stopping"
+                        })
+                        .and_then(|state| state.screen_enabled.map(|on| (state.session_id, on)))
+                        .ok_or_else(|| "当前会话无法切换屏幕共享".into())
+                        .and_then(|(id, on)| {
+                            paths
+                                .request_realtime(&id, if on { "screen_off" } else { "screen_on" })
+                                .map_err(|e| e.to_string())
+                        })
+                } else if command == "stop" {
                     if let Some(state) = paths.read_realtime() {
                         paths
                             .request_realtime(&state.session_id, "stop")
@@ -610,9 +635,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     } else {
                         super::shell::request_emergency_stop("details_button")
                     }
-                } else if let Some(state) = paths.read_realtime() {
+                } else if let Some(state) = paths.read_realtime().filter(|state| state.is_active())
+                {
                     let action = if state.status == "paused" {
-                        "takeover"
+                        "continue"
                     } else {
                         "pause"
                     };
@@ -744,7 +770,11 @@ pub(super) fn start_realtime_from_signal() -> Result<(), String> {
         }
         Ok(false)
     })?;
-    if already_running || SignalPaths::default().read_realtime().is_some() {
+    if already_running
+        || SignalPaths::default()
+            .read_realtime()
+            .is_some_and(|state| state.is_active())
+    {
         return Ok(());
     }
     let executable = std::env::var_os("ACTL_REALTIME_BIN")
@@ -760,6 +790,7 @@ pub(super) fn start_realtime_from_signal() -> Result<(), String> {
     }
     let child = Command::new(&executable)
         .arg("--capture-media")
+        .arg("--mic-only")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -896,7 +927,7 @@ pub unsafe fn run() -> windows::core::Result<()> {
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
     // Reading the panel must not focus an action that could resume desktop writes.
-    SetTimer(Some(hwnd), 1, 500, None);
+    SetTimer(Some(hwnd), 1, 100, None);
     let mut msg = MSG::default();
     loop {
         let result = GetMessageW(&mut msg, None, 0, 0).0;

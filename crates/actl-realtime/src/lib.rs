@@ -16,7 +16,8 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket, client_tls_with_config, stream::MaybeTlsStream};
 
 mod media;
-pub use media::{MediaCapture, spawn_media_capture};
+mod playback;
+pub use media::{MediaCapture, spawn_media, spawn_media_capture};
 use media::{MediaDiagnostic, ScreenCaptureResult};
 
 pub const DEFAULT_MODEL: &str = "qwen3.8-omni-flash-realtime";
@@ -62,6 +63,8 @@ impl RealtimeDisplayPublisher {
                 function_call: String::new(),
                 actl_result: String::new(),
                 feedback: String::new(),
+                caption: String::new(),
+                screen_enabled: None,
                 seq: 0,
                 updated_ms: 0,
                 input_tokens: 0,
@@ -210,6 +213,27 @@ impl RealtimeDisplayPublisher {
         self.audit(status, "session", Some(detail), AuditMetrics::default());
     }
 
+    pub fn fail(&mut self) {
+        self.state.caption.clear();
+        self.state.screen_enabled = None;
+        self.publish(
+            "failed",
+            "连接已中断",
+            "",
+            "",
+            "可以重新启动会话。详情见诊断日志。",
+        );
+    }
+
+    fn heartbeat(&mut self) {
+        let now = actl_core::state::unix_ms();
+        self.state.updated_ms = now;
+        self.state.elapsed_ms = now.saturating_sub(self.started_ms);
+        if let Err(error) = self.paths.write_realtime(&self.state) {
+            eprintln!("[actl-realtime] realtime state refresh failed: {error}");
+        }
+    }
+
     fn control(&self) -> Option<actl_core::realtime::RealtimeControl> {
         self.paths.take_realtime_control(&self.state.session_id)
     }
@@ -222,6 +246,17 @@ impl RealtimeDisplayPublisher {
                 Some(&diagnostic.detail),
                 AuditMetrics::default(),
             );
+            if diagnostic.kind == "audio_capture"
+                && matches!(diagnostic.status, "failed" | "stopped")
+            {
+                self.publish(
+                    "media_error",
+                    "麦克风不可用",
+                    "",
+                    "",
+                    "请检查麦克风设备后重开会话。",
+                );
+            }
         }
     }
 }
@@ -471,6 +506,20 @@ pub fn connect_qwen(
         AuditMetrics::default(),
     );
     display.publish("connecting", "正在连接助手", "", "", "");
+    match open_qwen(config, &mut display) {
+        Ok((socket, updated)) => Ok((socket, updated, display)),
+        Err(error) => {
+            display.finish("failed", "phase=connect");
+            display.fail();
+            Err(error)
+        }
+    }
+}
+
+fn open_qwen(
+    config: &RealtimeConfig,
+    display: &mut RealtimeDisplayPublisher,
+) -> Result<(QwenSocket, Value), String> {
     let mut request = config
         .url
         .clone()
@@ -521,6 +570,11 @@ pub fn connect_qwen(
         Some(&format!("address={address}")),
         AuditMetrics::default(),
     );
+    let handshake_timeout = Some(std::time::Duration::from_secs(5));
+    stream
+        .set_read_timeout(handshake_timeout)
+        .and_then(|()| stream.set_write_timeout(handshake_timeout))
+        .map_err(|error| format!("realtime socket timeout setup failed: {error}"))?;
     let (mut socket, _) = client_tls_with_config(request, stream, Some(websocket_config), None)
         .map_err(|e| {
             let message = format!("realtime websocket handshake failed: {e}");
@@ -613,226 +667,15 @@ pub fn connect_qwen(
         Some("server=session.updated"),
         AuditMetrics::default(),
     );
-    display.publish("listening", "可以说话或输入新要求", "", "", "");
-    Ok((socket, updated, display))
+    display.publish("connected", "连接已建立", "", "", "");
+    Ok((socket, updated))
 }
 
-pub fn serve_function_calls<S: Read + Write>(
-    mut socket: WebSocket<S>,
-    actl_bin: Option<&str>,
-) -> Result<u64, String> {
-    serve_function_calls_with_display(&mut socket, actl_bin, None)
-}
-
-pub fn serve_function_calls_with_display<S: Read + Write>(
-    socket: &mut WebSocket<S>,
-    actl_bin: Option<&str>,
-    display: Option<&mut RealtimeDisplayPublisher>,
-) -> Result<u64, String> {
-    serve_function_calls_with_display_and_media(socket, actl_bin, display, None)
-}
-
-pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
-    socket: &mut WebSocket<S>,
-    actl_bin: Option<&str>,
-    mut display: Option<&mut RealtimeDisplayPublisher>,
-    mut media: Option<&mut MediaCapture>,
-) -> Result<u64, String> {
-    let mut handled = 0_u64;
-    let mut speech_active = false;
-    let mut silent_chunks = 0_u64;
-    let mut screen_gate = ScreenFrameGate::new(
-        env::var("ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(900),
-    );
-    let mut visual_context = RollingVisualContext::new(
-        env::var("ACTL_REALTIME_CONTEXT_FRAMES")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(1),
-    );
-    let execution_mode = ExecutionMode::from_env();
-    let mut accepted_screen_frames = 0_u64;
-    let mut submitted_screen_frames = 0_u64;
-    loop {
-        if let Some(display) = display.as_deref_mut()
-            && let Some(control) = display.control()
-        {
-            match control.command.as_str() {
-                "pause" | "takeover" => {
-                    display.publish("paused", "已暂停，你可以接管", "", "", "用户请求暂停")
-                }
-                "continue" => display.publish("listening", "可以说话或输入新要求", "", "", ""),
-                "stop" => {
-                    display.publish("stopped", "本次已停止", "", "", "用户请求停止");
-                    return Ok(handled);
-                }
-                _ => {}
-            }
-        }
-        if let Some(media) = media.as_deref_mut() {
-            if let Some(display) = display.as_deref_mut() {
-                display.audit_media_diagnostics(&media.diagnostic_rx);
-            }
-            while let Ok(pcm) = media.audio_rx.try_recv() {
-                send_audio(socket, &pcm)?;
-                if audio_has_signal(&pcm) {
-                    if !speech_active && let Some(display) = display.as_deref_mut() {
-                        display.audit(
-                            "started",
-                            "audio_vad",
-                            Some(&format!("bytes={}", pcm.len())),
-                            AuditMetrics::default(),
-                        );
-                    }
-                    speech_active = true;
-                    silent_chunks = 0;
-                } else if speech_active {
-                    silent_chunks = silent_chunks.saturating_add(1);
-                }
-                if speech_active && silent_chunks >= 25 {
-                    if let Some(display) = display.as_deref_mut() {
-                        display.audit(
-                            "stopped",
-                            "audio_vad",
-                            Some(&format!("silent_chunks={silent_chunks}")),
-                            AuditMetrics::default(),
-                        );
-                    }
-                    for jpeg in visual_context.drain_for_turn() {
-                        send_screen_frame(socket, &jpeg)?;
-                        submitted_screen_frames = submitted_screen_frames.saturating_add(1);
-                        if let Some(display) = display.as_deref_mut() {
-                            let detail = format!(
-                                "bytes={};submitted={};accepted={}",
-                                jpeg.len(),
-                                submitted_screen_frames,
-                                accepted_screen_frames
-                            );
-                            display.audit(
-                                "submitted",
-                                "screen_frame",
-                                Some(&detail),
-                                AuditMetrics::default(),
-                            );
-                        }
-                    }
-                    commit_input(socket)?;
-                    socket
-                        .send(Message::Text(response_create_event().to_string().into()))
-                        .map_err(|e| format!("realtime response request failed: {e}"))?;
-                    if let Some(display) = display.as_deref_mut() {
-                        display.audit(
-                            "committed",
-                            "audio_buffer",
-                            Some("reason=vad_boundary"),
-                            AuditMetrics::default(),
-                        );
-                        display.mark_request();
-                    }
-                    speech_active = false;
-                    silent_chunks = 0;
-                }
-            }
-            while let Ok(result) = media.screen_rx.try_recv() {
-                if let Some(jpeg) =
-                    process_screen_capture(result, &mut screen_gate, display.as_deref_mut())
-                {
-                    accepted_screen_frames = accepted_screen_frames.saturating_add(1);
-                    if let Some(display) = display.as_deref_mut() {
-                        let detail = format!(
-                            "bytes={};accepted={};queued={}",
-                            jpeg.len(),
-                            accepted_screen_frames,
-                            visual_context.len()
-                        );
-                        display.audit(
-                            "queued",
-                            "screen_frame",
-                            Some(&detail),
-                            AuditMetrics::default(),
-                        );
-                    }
-                    visual_context.push(jpeg);
-                }
-            }
-        }
-        let event = match read_json(&mut *socket) {
-            Ok(event) => event,
-            Err(error)
-                if error.contains("timed out")
-                    || error.contains("would block")
-                    || error.contains("10060")
-                    || error.contains("超时") =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        if let Some(display) = display.as_deref_mut() {
-            display.publish_event(&event);
-            if event.get("type").and_then(Value::as_str) == Some("response.done")
-                && let Some(usage) = event.get("response").and_then(|value| value.get("usage"))
-            {
-                display.publish_usage(usage);
-            }
-        }
-        if let Some(display) = display.as_deref_mut()
-            && event.get("type").and_then(Value::as_str)
-                == Some("response.function_call_arguments.done")
-        {
-            display.publish(
-                "working",
-                "正在执行本地工具",
-                event
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("未知工具"),
-                "",
-                "",
-            );
-        }
-        if let Some(messages) =
-            handle_function_call_event_with_mode(&event, actl_bin, execution_mode)?
-        {
-            if let Some(display) = display.as_deref_mut() {
-                let result = messages
-                    .first()
-                    .and_then(|message| message["item"]["output"].as_str())
-                    .unwrap_or("");
-                display.publish(
-                    "working",
-                    "已收到本地结果，正在继续",
-                    event
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("未知工具"),
-                    result,
-                    "",
-                );
-            }
-            for message in messages {
-                socket
-                    .send(Message::Text(message.to_string().into()))
-                    .map_err(|e| format!("realtime function-call response failed: {e}"))?;
-            }
-            if let Some(display) = display.as_deref_mut() {
-                display.mark_request();
-            }
-            handled = handled.saturating_add(1);
-        }
-        if event.get("type").and_then(Value::as_str) == Some("response.done") {
-            if let Some(display) = display.as_deref_mut() {
-                display.publish("listening", "可以说话或输入新要求", "", "", "");
-            } else {
-                break;
-            }
-        }
-    }
-    Ok(handled)
-}
+mod session;
+pub use session::{
+    serve_function_calls, serve_function_calls_with_display,
+    serve_function_calls_with_display_and_media,
+};
 
 fn process_screen_capture(
     result: ScreenCaptureResult,

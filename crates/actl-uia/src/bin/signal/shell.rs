@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 static PRESSED: Mutex<Option<model::Control>> = Mutex::new(None);
+static REALTIME_PENDING: Mutex<Option<(model::Control, u64)>> = Mutex::new(None);
 static VIEW: Mutex<Option<model::View>> = Mutex::new(None);
 static REQUEST_MESSAGE: Mutex<String> = Mutex::new(String::new());
 static MENU_FLOW: Mutex<Option<(String, bool)>> = Mutex::new(None);
@@ -62,12 +63,30 @@ unsafe fn hover_slot(hwnd: HWND) -> u8 {
     if expanded && pointer.y >= px(paint::HEIGHT) {
         return paint::HOVER_BODY;
     }
+    match control_at(hwnd, pointer.x, pointer.y) {
+        Some(model::Control::RealtimeStart) => return paint::HOVER_MIC,
+        Some(_) => return paint::HOVER_BUTTON,
+        None => {}
+    }
     match pointer.x {
-        x if x >= bounds_w - px(30) => paint::HOVER_BUTTON,
         x if !expanded && x >= px(8) && x < px(24) => paint::HOVER_DOT,
         // 非拖拽手柄的空白区承载信息卡;手柄区不打扰拖拽(悬浮无卡,点击切换展开)。
         x if x >= px(181) => paint::HOVER_BODY,
         _ => paint::HOVER_NONE,
+    }
+}
+
+unsafe fn control_at(hwnd: HWND, x: i32, y: i32) -> Option<model::Control> {
+    let mut bounds = RECT::default();
+    GetClientRect(hwnd, &mut bounds).ok()?;
+    let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+    let expanded = EXPANDED.load(Ordering::Relaxed);
+    let view = VIEW.lock().ok()?;
+    let view = view.as_ref()?;
+    match paint::button_slot(x, y, bounds.right - bounds.left, dpi, view, expanded) {
+        paint::HOVER_MIC => Some(model::Control::RealtimeStart),
+        paint::HOVER_BUTTON => Some(view.control.clone()),
+        _ => None,
     }
 }
 
@@ -212,10 +231,36 @@ unsafe fn tick(hwnd: HWND) {
     }
     let paths = SignalPaths::default();
     let now = unix_ms();
+    super::controls::reap_realtime_child(&paths);
     let (states, fallback_flow) = call_snapshot();
     let stop = stop_timestamp(&paths);
     let mut v = model::view(&states, now, stop, actl_uia::display_support::input_busy());
+    let desktop_view = v.clone();
     v = model::with_realtime(&paths, v);
+    if let Ok(mut pending) = REALTIME_PENDING.lock()
+        && let Some((control, requested_ms)) = pending.as_ref()
+    {
+        let waiting = match control {
+            model::Control::RealtimeStart => v.realtime_motion.is_none(),
+            _ => control == &v.control,
+        };
+        let limit = if *control == model::Control::RealtimeStart {
+            8000
+        } else {
+            3500
+        };
+        if !waiting || now.saturating_sub(*requested_ms) >= limit {
+            *pending = None;
+        } else {
+            v.label = match control {
+                model::Control::RealtimeStart => "正在连接",
+                model::Control::RealtimePause { .. } => "正在暂停",
+                _ => "正在继续",
+            }
+            .into();
+            v.realtime_motion = Some(model::RealtimeMotion::Pending);
+        }
+    }
     v.details.push_str(&paths.stop_details());
     // 常驻预授权的可见性补偿:青色描边(paint 层)+ 窗口标题文字版;正文不再加前缀。
     super::paint::set_preauth(paths.preauthorized());
@@ -381,6 +426,7 @@ unsafe fn tick(hwnd: HWND) {
                 || o.label != v.label
                 || o.effects != v.effects
                 || o.control != v.control
+                || o.realtime_motion != v.realtime_motion
         });
         let content = old
             .as_ref()
@@ -393,20 +439,22 @@ unsafe fn tick(hwnd: HWND) {
     if changed || content {
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
-    // 动画态(呼吸/脉冲)与展开态需要每 tick 连续重绘(走下方 DwmFlush 配对路径);
-    // 静止态保持静止(docs/18 立场)。
-    let animated = matches!(
-        v.mode,
-        model::Mode::Running
-            | model::Mode::Background
-            | model::Mode::Preparing
-            | model::Mode::Desktop
-            | model::Mode::Paused
-            | model::Mode::Waiting
-            | model::Mode::Partial
-            | model::Mode::Blocked
-            | model::Mode::StopRequested
-    ) || EXPANDED.load(Ordering::Relaxed);
+    let animated = paint::animations_enabled()
+        && (match v.realtime_motion {
+            Some(motion) => motion != model::RealtimeMotion::Still,
+            None => matches!(
+                v.mode,
+                model::Mode::Running
+                    | model::Mode::Background
+                    | model::Mode::Preparing
+                    | model::Mode::Desktop
+                    | model::Mode::Paused
+                    | model::Mode::Waiting
+                    | model::Mode::Partial
+                    | model::Mode::Blocked
+                    | model::Mode::StopRequested
+            ),
+        });
     if changed {
         let title = paint::wide(&format!(
             "actl · {}{}",
@@ -546,7 +594,12 @@ unsafe fn tick(hwnd: HWND) {
         super::perimeter::hide();
         return;
     }
-    super::perimeter::update(hwnd, &v, &states, now, ready);
+    let border_view = if v.realtime_motion.is_some() {
+        &desktop_view
+    } else {
+        &v
+    };
+    super::perimeter::update(hwnd, border_view, &states, now, ready);
     crate::action_flash::update(&paths, &states, now, true);
     let key = preparing
         .map(|(s, a)| format!("{}:{}", s.call_id, a.id))
@@ -791,6 +844,20 @@ unsafe fn menu_action(hwnd: HWND, cmd: usize) {
 }
 
 unsafe fn primary(hwnd: HWND, control: model::Control) {
+    let realtime = matches!(
+        control,
+        model::Control::RealtimeStart
+            | model::Control::RealtimePause { .. }
+            | model::Control::RealtimeTakeover { .. }
+    );
+    if realtime
+        && REALTIME_PENDING
+            .lock()
+            .is_ok_and(|pending| pending.as_ref().is_some_and(|(held, _)| held == &control))
+    {
+        return;
+    }
+    let requested = realtime.then(|| control.clone());
     let result = match control {
         model::Control::Pause { call, flow } => {
             super::handoff::pause_call(&call);
@@ -834,14 +901,20 @@ unsafe fn primary(hwnd: HWND, control: model::Control) {
             .request_realtime(&session_id, "pause")
             .map_err(|e| format!("实时会话暂停请求失败：{e}")),
         model::Control::RealtimeTakeover { session_id } => SignalPaths::default()
-            .request_realtime(&session_id, "takeover")
-            .map_err(|e| format!("实时会话接管请求失败：{e}")),
+            .request_realtime(&session_id, "continue")
+            .map_err(|e| format!("实时会话继续请求失败：{e}")),
         model::Control::RealtimeStart => super::controls::start_realtime_from_signal(),
         model::Control::Details => {
             details(hwnd);
             Ok(())
         }
     };
+    if result.is_ok()
+        && let Some(control) = requested
+        && let Ok(mut pending) = REALTIME_PENDING.lock()
+    {
+        *pending = Some((control, unix_ms()));
+    }
     if let Err(error) = result {
         super::popup::show(hwnd, vec!["任务状态未改变".into(), error], false);
     }
@@ -909,6 +982,9 @@ fn hover_card(
     states: &[actl_core::state::SessionState],
     now: u64,
 ) -> Option<Vec<String>> {
+    if slot == paint::HOVER_MIC {
+        return Some(vec![model::Control::RealtimeStart.label().into()]);
+    }
     if slot == paint::HOVER_DOT {
         return Some(legend_card(v));
     }
@@ -1093,25 +1169,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_LBUTTONDOWN => {
             let x = (lp.0 as u16 as i16) as i32;
-            if x >= paint::pixels(246, windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd))
-                && let Ok(mut pressed) = PRESSED.lock()
-            {
-                *pressed = VIEW
-                    .lock()
-                    .ok()
-                    .and_then(|v| v.as_ref().map(|v| v.control.clone()));
+            let y = ((lp.0 >> 16) as u16 as i16) as i32;
+            if let Ok(mut pressed) = PRESSED.lock() {
+                *pressed = control_at(hwnd, x, y);
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let x = (lp.0 as u16 as i16) as i32;
-            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+            let y = ((lp.0 >> 16) as u16 as i16) as i32;
             let captured = PRESSED.lock().ok().and_then(|mut p| p.take());
-            let mut bounds = RECT::default();
-            let _ = GetClientRect(hwnd, &mut bounds);
-            let button_x = (bounds.right - bounds.left) - paint::pixels(30, dpi);
-            if x >= button_x {
-                if let Some(control) = captured {
+            let released = control_at(hwnd, x, y);
+            if captured.is_some() || released.is_some() {
+                if let Some(control) = captured.filter(|control| Some(control) == released.as_ref())
+                {
                     primary(hwnd, control);
                 }
                 tick(hwnd);

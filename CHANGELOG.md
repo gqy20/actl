@@ -6,6 +6,15 @@
 
 ### Added
 
+- 实时会话的启动、暂停、继续和停止显示即时请求反馈。麦克风使用持续采集与小块发送，减少整秒批处理等待。
+
+- 实时会话显示麦克风就绪、收音、等待和回答状态，支持流式字幕、语音播放和独立屏幕共享开关。
+- 实时会话暂停时停止本地媒体采集和播放，继续时重开设备。停止后可立即发起新会话。
+
+- 状态条的暂停或继续按钮左侧新增独立麦克风入口，可直接启动实时会话。
+
+- ACTL 会话详情的空闲页集中显示麦克风入口，窗口按内容收高，会话控制保留在同一区域。
+
 - `screenshot --hwnd <HWND> --include-display` 支持显式截取 ACTL 显示窗口，用于本地视觉验收。
 
 - **Realtime Agent Session**：接入 Qwen Realtime WebSocket、本地 actl 只读 function calling、YAML 提示词、会话控制、实时音频与屏幕采集，以及脱敏事件审计。实时链路独立于 `decide` 和 MCP，设计见 [docs/86-realtime-agent-session.md](docs/86-realtime-agent-session.md)。

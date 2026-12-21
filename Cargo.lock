@@ -84,6 +84,7 @@ version = "0.2.3"
 dependencies = [
  "actl-core",
  "actl-flow",
+ "base64 0.22.1",
  "rustls",
  "serde",
  "serde_json",

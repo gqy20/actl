@@ -1,5 +1,5 @@
 //! Antialiased DIP geometry and DirectWrite text, composed with per-pixel alpha.
-use super::model::{Mode, View};
+use super::model::{Mode, RealtimeMotion, View};
 use actl_core::activity::ClipboardEffect;
 use actl_core::state::unix_ms;
 use windows::Win32::Foundation::*;
@@ -23,6 +23,36 @@ pub const HOVER_NONE: u8 = 0;
 pub const HOVER_BUTTON: u8 = 1;
 pub const HOVER_DOT: u8 = 2;
 pub const HOVER_BODY: u8 = 3;
+pub const HOVER_MIC: u8 = 4;
+const PRIMARY_INSET: i32 = 30;
+const MIC_INSET: i32 = 60;
+
+pub(super) fn show_mic(view: &View) -> bool {
+    !matches!(
+        view.control,
+        super::model::Control::RealtimePause { .. }
+            | super::model::Control::RealtimeTakeover { .. }
+    )
+}
+
+pub(super) fn button_slot(x: i32, y: i32, width: i32, dpi: u32, view: &View, expanded: bool) -> u8 {
+    if y < pixels(5, dpi) || y >= pixels(29, dpi) {
+        return HOVER_NONE;
+    }
+    let hit = |inset| {
+        let left = width - pixels(inset, dpi);
+        x >= left && x < width - pixels(inset - 26, dpi)
+    };
+    if show_mic(view) && hit(MIC_INSET) {
+        HOVER_MIC
+    } else if !(expanded && matches!(view.control, super::model::Control::Details))
+        && hit(PRIMARY_INSET)
+    {
+        HOVER_BUTTON
+    } else {
+        HOVER_NONE
+    }
+}
 /// 预授权描边色(青):常驻信任的可见性补偿,文字版保留在窗口标题里。
 const STROKE_PREAUTH: u32 = 0x5FC4D4;
 static PREAUTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -305,17 +335,50 @@ unsafe fn raster(view: &View, hover: u8, dpi: u32, expanded: bool) -> Result<Vec
     // "需要你"的态脉冲更明显;空闲/完成/失败静止(减少动态下静止,docs/18)。
     let preauth = PREAUTH.load(std::sync::atomic::Ordering::Relaxed);
     let (stroke_rgb, anim) = border_channel(view.mode, preauth);
+    let motion = view.realtime_motion;
+    let animate = animations_enabled();
+    let anim = match motion {
+        Some(RealtimeMotion::Pending) => Some((950, 0.42, 1.0)),
+        Some(_) => None,
+        None => anim,
+    }
+    .filter(|_| animate);
     let alpha = match anim {
         Some((period, lo, hi)) => lo + (hi - lo) * breath(unix_ms(), period),
         None => 1.,
     };
     brush.SetColor(&color_a(stroke_rgb, alpha));
     target.DrawRoundedRectangle(&rounded(0.5, 0.5, w - 1., h - 1., 9.5), &brush, 1., None);
-    brush.SetColor(&color(status_color(view.mode)));
-    target.FillRoundedRectangle(&rounded(10., 11., 12., 12., 6.), &brush);
+    if matches!(
+        motion,
+        Some(RealtimeMotion::Capture | RealtimeMotion::Playback)
+    ) {
+        brush.SetColor(&color(if motion == Some(RealtimeMotion::Capture) {
+            0xFF9E79
+        } else {
+            0x91C3FD
+        }));
+        for index in 0..3 {
+            let height = if animate {
+                4. + 8. * breath(unix_ms().wrapping_add(index * 140), 650)
+            } else {
+                [6., 12., 8.][index as usize]
+            };
+            target.FillRoundedRectangle(
+                &rounded(10. + index as f32 * 4., 17. - height / 2., 2.5, height, 1.),
+                &brush,
+            );
+        }
+    } else {
+        brush.SetColor(&color(status_color(view.mode)));
+        target.FillRoundedRectangle(&rounded(10., 11., 12., 12., 6.), &brush);
+    }
     let pending = matches!(view.mode, Mode::StopRequested | Mode::Stopped);
     // 右缘锚定簇:按钮贴右缘;标签右界收到按钮前 6 DIP(残字修正)。
-    let button_x = w - 30.;
+    let button_x = w - PRIMARY_INSET as f32;
+    let mic_x = w - MIC_INSET as f32;
+    let mic = show_mic(view);
+    let effect_shift = if mic && !expanded { -22. } else { 0. };
     let label = &view.label;
     // 标签右界收到按钮前 6 DIP(无箭头指示;旧值 240 曾越过右簇把残字画进不可见区)。
     let text_right = if view.effects.keyboard
@@ -323,9 +386,9 @@ unsafe fn raster(view: &View, hover: u8, dpi: u32, expanded: bool) -> Result<Vec
         || view.effects.pointer
         || view.effects.clipboard != ClipboardEffect::Untouched
     {
-        181.
+        181. + effect_shift
     } else {
-        button_x - 6.
+        (if mic { mic_x } else { button_x }) - 6.
     };
     brush.SetColor(&color(0xE8EBED));
     let text_format = if has_cjk(label) { cjk } else { latin };
@@ -342,20 +405,35 @@ unsafe fn raster(view: &View, hover: u8, dpi: u32, expanded: bool) -> Result<Vec
         |x, y, w, h, r| target.DrawRoundedRectangle(&rounded(x, y, w, h, r), &brush, 1., None);
     let bar = |x, y, w, h| target.FillRoundedRectangle(&rounded(x, y, w, h, 0.5), &brush);
     if view.effects.keyboard {
-        outline(188., 12., 14., 10., 2.);
-        bar(191., 14.5, 8., 1.);
-        bar(191., 17.5, 8., 1.);
+        outline(188. + effect_shift, 12., 14., 10., 2.);
+        bar(191. + effect_shift, 14.5, 8., 1.);
+        bar(191. + effect_shift, 17.5, 8., 1.);
     } else if view.effects.focus {
-        outline(188., 10., 14., 14., 2.);
-        bar(188., 13.5, 14., 1.);
+        outline(188. + effect_shift, 10., 14., 14., 2.);
+        bar(188. + effect_shift, 13.5, 14., 1.);
     }
     if view.effects.pointer {
-        outline(208., 10., 10., 14., 4.);
-        bar(212.5, 10., 1., 6.);
+        outline(208. + effect_shift, 10., 10., 14., 4.);
+        bar(212.5 + effect_shift, 10., 1., 6.);
     }
     if view.effects.clipboard != ClipboardEffect::Untouched {
-        outline(225., 11., 10., 13., 2.);
-        outline(228., 9., 4., 4., 1.);
+        outline(225. + effect_shift, 11., 10., 13., 2.);
+        outline(228. + effect_shift, 9., 4., 4., 1.);
+    }
+    if mic {
+        brush.SetColor(&color(if hover == HOVER_MIC {
+            0xA9482A
+        } else {
+            0x633B30
+        }));
+        target.FillRoundedRectangle(&rounded(mic_x, 5., 26., 24., 6.), &brush);
+        brush.SetColor(&color(0xFFF0E6));
+        outline(mic_x + 10., 8., 6., 11., 3.);
+        bar(mic_x + 7., 15., 1., 5.);
+        bar(mic_x + 18., 15., 1., 5.);
+        bar(mic_x + 8., 20., 10., 1.);
+        bar(mic_x + 12.5, 21., 1., 4.);
+        bar(mic_x + 10., 25., 6., 1.);
     }
     // 展开态隐藏详情按钮(点横条空白即切换,详情从托盘/收起态按钮进入);
     // 暂停/继续保留。无箭头指示——展开交互就是点击横条本身。
@@ -393,12 +471,7 @@ unsafe fn raster(view: &View, hover: u8, dpi: u32, expanded: bool) -> Result<Vec
                     bar(glyph_x + i as f32, 17. - gh / 2., 1., gh);
                 }
             }
-            super::model::Control::RealtimeStart => {
-                outline(glyph_x + 1., 10., 8., 11., 4.);
-                bar(glyph_x + 5., 21., 1., 3.);
-                bar(glyph_x + 2., 24., 7., 1.);
-            }
-            super::model::Control::Details => {
+            super::model::Control::Details | super::model::Control::RealtimeStart => {
                 outline(glyph_x, 12., 10., 10., 5.);
                 bar(glyph_x + 4.5, 16., 1., 4.);
             }
@@ -430,6 +503,20 @@ unsafe fn raster(view: &View, hover: u8, dpi: u32, expanded: bool) -> Result<Vec
     let mut data = vec![0u8; width as usize * height as usize * 4];
     bitmap.CopyPixels(std::ptr::null(), width * 4, &mut data)?;
     Ok(data)
+}
+
+pub(super) fn animations_enabled() -> bool {
+    let mut enabled = BOOL(1);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && enabled.as_bool()
+    }
 }
 
 unsafe fn present(hwnd: HWND, data: &[u8], dpi: u32, width: i32, height: i32) -> Result<()> {
@@ -723,6 +810,40 @@ mod tests {
             std::fs::write(dir.join(format!("{name}.size")), format!("{w} {h}")).unwrap();
         }
     }
+    #[test]
+    fn microphone_and_primary_have_distinct_hit_areas() {
+        let mut view = super::super::model::view(&[], 0, None, Some(false));
+        view.control = super::super::model::Control::Continue {
+            flow: "fixture".into(),
+        };
+        for (width, expanded) in [(WIDTH, false), (WIDTH_EXT, true)] {
+            for dpi in [96, 120, 192] {
+                let w = pixels(width, dpi);
+                let slot = |inset, y| {
+                    button_slot(
+                        w - pixels(inset, dpi),
+                        pixels(y, dpi),
+                        w,
+                        dpi,
+                        &view,
+                        expanded,
+                    )
+                };
+                assert_eq!(slot(48, 17), HOVER_MIC);
+                assert_eq!(slot(17, 17), HOVER_BUTTON);
+                assert_eq!(slot(32, 17), HOVER_NONE);
+                assert_eq!(slot(48, 40), HOVER_NONE);
+            }
+        }
+        view.control = super::super::model::Control::RealtimePause {
+            session_id: "fixture".into(),
+        };
+        assert_eq!(
+            button_slot(WIDTH - 48, 17, WIDTH, 96, &view, false),
+            HOVER_NONE
+        );
+    }
+
     #[test]
     fn fractional_dpi_keeps_size_and_control_area() {
         assert_eq!(pixels(WIDTH, 120), 350);

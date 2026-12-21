@@ -65,6 +65,10 @@ pub struct RealtimeDisplayState {
     pub actl_result: String,
     #[serde(default)]
     pub feedback: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_enabled: Option<bool>,
     pub seq: u64,
     pub updated_ms: u64,
     #[serde(default)]
@@ -75,6 +79,12 @@ pub struct RealtimeDisplayState {
     pub total_tokens: u64,
     #[serde(default)]
     pub elapsed_ms: u64,
+}
+
+impl RealtimeDisplayState {
+    pub fn is_active(&self) -> bool {
+        !matches!(self.status.as_str(), "stopped" | "done" | "failed")
+    }
 }
 
 /// Redacted session audit record. Raw media and prompts are intentionally excluded.
@@ -351,6 +361,8 @@ mod tests {
             function_call: "actl_snapshot".into(),
             actl_result: "ok".into(),
             feedback: String::new(),
+            caption: String::new(),
+            screen_enabled: None,
             seq: 1,
             updated_ms: unix_ms(),
             input_tokens: 0,
