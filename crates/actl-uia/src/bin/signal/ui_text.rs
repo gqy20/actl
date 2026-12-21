@@ -8,6 +8,10 @@ pub struct Summary {
     pub body: String,
 }
 
+pub(super) fn auto_label(on: bool) -> &'static str {
+    if on { "自动：开" } else { "自动：关" }
+}
+
 pub fn plan(paths: &SignalPaths, id: &str) -> Option<Value> {
     if !actl_core::history::valid_id(id) {
         return None;

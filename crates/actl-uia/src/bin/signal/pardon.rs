@@ -150,12 +150,7 @@ pub(super) fn consider_flow_resume(state: &mut State, paths: &SignalPaths, gener
     if now.saturating_sub(state.last_resume_request_ms) < 5_000 {
         return;
     }
-    let pointer = paths.dir.join("visible-flow.json");
-    let Some(id) = std::fs::read(&pointer)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|v| v["id"].as_str().map(str::to_owned))
-    else {
+    let Some(id) = super::flow_display::pinned(paths) else {
         return;
     };
     let Some(flow) = super::flow_ui::read(paths, &id) else {

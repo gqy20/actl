@@ -707,27 +707,23 @@ unsafe fn menu(hwnd: HWND) {
             "显示".into()
         },
     ];
-    let action = super::flow_ui::discover(&paths).and_then(|id| {
-        let state = super::flow_ui::read(&paths, &id)?;
-        match state["status"].as_str()? {
-            "running" => Some((id, false)),
-            "paused" | "needs_review" => Some((id, true)),
+    let flow = super::flow_ui::discover(&paths)
+        .and_then(|id| super::flow_ui::read(&paths, &id).map(|state| (id, state)));
+    let action = flow
+        .as_ref()
+        .and_then(|(id, state)| match state["status"].as_str()? {
+            "running" => Some((id.clone(), false)),
+            "paused" | "needs_review" => Some((id.clone(), true)),
             _ => None,
-        }
-    });
-    lines.push(if paths.preauthorized() {
-        "自动：开（关）".into()
-    } else {
-        "自动：关（开）".into()
-    });
+        });
+    lines.push(super::ui_text::auto_label(paths.preauthorized()).into());
     if let Some((_, resume)) = &action {
         lines.push(if *resume { "继续" } else { "暂停" }.into());
     }
     if let Ok(mut stored) = MENU_FLOW.lock() {
         *stored = action;
     }
-    // 录制触发面(docs/79 §8 R4):无活跃会话→开始;有→停止。动态项在流程
-    // 操作之后,序号存 MENU_RECORD 供 menu_action 匹配。
+    super::flow_display::add_menu_item(&mut lines, flow.as_ref());
     let start_recording = super::record_ui::active_session(&paths).is_none();
     lines.push(if start_recording {
         "开始录制".into()
@@ -749,9 +745,13 @@ unsafe fn menu(hwnd: HWND) {
 }
 
 unsafe fn menu_action(hwnd: HWND, cmd: usize) {
-    // 动态序号项(录制/关闭)先于固定序号匹配:录制项的序号随流程项有无在
-    // 6/7 漂移,与固定 6(流程操作)仅在流程项缺席时数值重叠——MENU_FLOW
-    // 为 None 时该臂空转,两者不冲突;关闭项(7/8)不与任何固定臂重叠。
+    if let Some(result) = super::flow_display::menu_action(&SignalPaths::default(), cmd) {
+        if let Err(error) = result {
+            super::popup::show(hwnd, vec![error], false);
+        }
+        tick(hwnd);
+        return;
+    }
     if let Some((cmd_record, start)) = MENU_RECORD.lock().ok().and_then(|slot| *slot)
         && cmd == cmd_record
     {
@@ -1045,14 +1045,7 @@ fn idle_card(
         None => "暂无活动记录".into(),
     };
     let mut lines = vec![format!("准备开始 · {last}")];
-    lines.push(
-        if paths.preauthorized() {
-            "自动：开（托盘右键可关闭；让行与急停仍有效）"
-        } else {
-            "自动：关（托盘右键可开启）"
-        }
-        .into(),
-    );
+    lines.push(super::ui_text::auto_label(paths.preauthorized()).into());
     lines.push(
         if HOTKEY.load(Ordering::Relaxed) {
             "急停：Ctrl+Alt+F12 或右键菜单"

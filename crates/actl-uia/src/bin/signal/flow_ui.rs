@@ -14,21 +14,32 @@ pub fn read(paths: &SignalPaths, id: &str) -> Option<serde_json::Value> {
 // Bind once when a window opens. Unrelated CLI calls must never retarget its buttons.
 pub fn discover(paths: &SignalPaths) -> Option<String> {
     let _trace = actl_core::trace::scope("signal.flow_discovery");
+    let cutoff = super::flow_display::dismissed_at(paths);
     let states = paths.read_calls();
     if let Some(id) = states
         .iter()
+        .filter(|s| {
+            cutoff.is_none_or(|at| s.ts_ms > at || s.phase == actl_core::state::Phase::Running)
+        })
         .filter_map(|s| s.workflow.as_ref().map(|f| (s.ts_ms, &f.run_id)))
         .max_by_key(|(ts, _)| *ts)
         .map(|(_, id)| id.clone())
-        && read(paths, &id).is_some()
+        && read(paths, &id).is_some_and(|state| {
+            state["status"] != "completed" && super::flow_display::visible_state(&state, cutoff)
+        })
     {
+        return Some(id);
+    }
+    if let Some(id) = super::flow_display::pinned(paths) {
         return Some(id);
     }
     let entries = std::fs::read_dir(paths.dir.join("flows")).ok()?;
     let mut ids = entries.flatten().filter_map(|entry| {
         let id = entry.file_name().into_string().ok()?;
         let state = read(paths, &id)?;
-        (state["status"].as_str()? != "completed").then_some(id)
+        (state["status"].as_str()? != "completed"
+            && super::flow_display::visible_state(&state, cutoff))
+        .then_some(id)
     });
     let first = ids.next()?;
     // Multiple archived unfinished runs need an explicit choice, never a guess.

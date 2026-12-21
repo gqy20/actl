@@ -1,11 +1,83 @@
 //! Keep the explicitly displayed task available after transient calls expire.
 use actl_core::state::{Phase, SessionState, SignalPaths, WorkflowProgress};
+use serde_json::Value;
+use std::sync::Mutex;
+
+const VISIBLE_FLOW: &str = "visible-flow.json";
+const DISMISSED_FLOW: &str = "dismissed-flow.json";
+static MENU_DISMISS: Mutex<Option<(usize, String)>> = Mutex::new(None);
+
+fn marker(paths: &SignalPaths, file: &str) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(paths.dir.join(file)).ok()?).ok()
+}
+
+pub(super) fn dismissed_at(paths: &SignalPaths) -> Option<u64> {
+    marker(paths, DISMISSED_FLOW)?["dismissed_ms"].as_u64()
+}
+
+pub(super) fn visible_state(state: &Value, dismissed_ms: Option<u64>) -> bool {
+    state["status"] == "running"
+        || dismissed_ms.is_none_or(|at| state["updated_ms"].as_u64().is_some_and(|ts| ts > at))
+}
+
+pub(super) fn pinned(paths: &SignalPaths) -> Option<String> {
+    let flow = marker(paths, VISIBLE_FLOW)?;
+    let id = flow["id"].as_str()?;
+    let state = super::flow_ui::read(paths, id)?;
+    (matches!(
+        state["status"].as_str(),
+        Some("running" | "paused" | "needs_review" | "stopped" | "failed")
+    ) && visible_state(&state, dismissed_at(paths)))
+    .then(|| id.to_owned())
+}
+
+fn can_dismiss(state: &Value) -> bool {
+    matches!(
+        state["status"].as_str(),
+        Some("paused" | "needs_review" | "stopped" | "failed")
+    )
+}
+
+fn dismiss(paths: &SignalPaths, id: &str) -> Result<(), String> {
+    let state = super::flow_ui::read(paths, id).ok_or("找不到当前任务")?;
+    if !can_dismiss(&state) || super::flow_ui::pending(id, true) {
+        return Err("任务仍在运行，请暂停后收起".into());
+    }
+    paths
+        .write_display(
+            DISMISSED_FLOW,
+            &serde_json::json!({
+                "id": id, "dismissed_ms": actl_core::state::unix_ms()
+            }),
+        )
+        .map_err(|error| format!("无法收起任务：{error}"))
+}
+
+pub(super) fn add_menu_item(lines: &mut Vec<String>, flow: Option<&(String, Value)>) {
+    if let Ok(mut slot) = MENU_DISMISS.lock() {
+        *slot = flow.filter(|(_, state)| can_dismiss(state)).map(|(id, _)| {
+            lines.push("收起任务".into());
+            (lines.len(), id.clone())
+        });
+    }
+}
+
+pub(super) fn menu_action(paths: &SignalPaths, item: usize) -> Option<Result<(), String>> {
+    let (index, id) = MENU_DISMISS.lock().ok()?.clone()?;
+    (item == index).then(|| dismiss(paths, &id))
+}
 
 pub(super) fn retain(paths: &SignalPaths, states: &mut Vec<SessionState>) {
-    let pointer = paths.dir.join("visible-flow.json");
-    let mut selected = std::fs::read(&pointer)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let cutoff = dismissed_at(paths);
+    if let Some(at) = cutoff {
+        states.retain(|s| {
+            s.workflow
+                .as_ref()
+                .is_none_or(|flow| flow.status == "running" && s.phase == Phase::Running)
+                || s.ts_ms > at
+        });
+    }
+    let mut selected = marker(paths, VISIBLE_FLOW);
     if let Some(call) = states
         .iter()
         .filter(|s| s.workflow.is_some())
@@ -18,7 +90,7 @@ pub(super) fn retain(paths: &SignalPaths, states: &mut Vec<SessionState>) {
             .is_none_or(|ts| call.ts_ms > ts)
     {
         let value = serde_json::json!({"id":flow.run_id,"observed_ms":call.ts_ms});
-        if let Err(error) = paths.write_display("visible-flow.json", &value) {
+        if let Err(error) = paths.write_display(VISIBLE_FLOW, &value) {
             eprintln!("INTERNAL: cannot retain visible workflow: {error}");
         }
         selected = Some(value);
@@ -35,6 +107,9 @@ pub(super) fn retain(paths: &SignalPaths, states: &mut Vec<SessionState>) {
     let Some(state) = super::flow_ui::read(paths, id) else {
         return;
     };
+    if !visible_state(&state, cutoff) {
+        return;
+    }
     let Some(status @ ("paused" | "needs_review" | "stopped")) = state["status"].as_str() else {
         return;
     };
@@ -76,6 +151,41 @@ pub(super) fn retain(paths: &SignalPaths, states: &mut Vec<SessionState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dismissing_a_paused_task_releases_the_bar_and_preserves_the_run() {
+        let paths =
+            SignalPaths::at(std::env::temp_dir().join(actl_core::snapshot::new_snapshot_id()));
+        let run = paths.dir.join("flows/selected");
+        std::fs::create_dir_all(&run).unwrap();
+        let file = run.join("state.json");
+        let old =
+            r#"{"status":"paused","reason":"human_takeover_or_grant_expired","updated_ms":100}"#;
+        std::fs::write(&file, old).unwrap();
+        paths
+            .write_display(
+                VISIBLE_FLOW,
+                &serde_json::json!({"id":"selected","observed_ms":100}),
+            )
+            .unwrap();
+        let mut states = Vec::new();
+        retain(&paths, &mut states);
+        assert_eq!(pinned(&paths).as_deref(), Some("selected"));
+        assert_eq!(states.len(), 1);
+
+        dismiss(&paths, "selected").unwrap();
+        retain(&paths, &mut states);
+        assert!(states.is_empty());
+        assert!(pinned(&paths).is_none());
+        assert!(super::super::flow_ui::discover(&paths).is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+
+        std::fs::write(&file, br#"{"status":"running","updated_ms":101}"#).unwrap();
+        assert!(dismiss(&paths, "selected").is_err());
+        assert_eq!(pinned(&paths).as_deref(), Some("selected"));
+        std::fs::remove_dir_all(paths.dir).unwrap();
+    }
+
     #[test]
     fn stale_needs_review_stops_pinning_the_bar_but_paused_stays() {
         let paths =

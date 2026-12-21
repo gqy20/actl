@@ -223,9 +223,19 @@ fn current() -> Option<(String, String)> {
                 .filter(|id| actl_core::history::valid_id(id))
                 .or_else(|| flow_ui::discover(&paths))
         })
-        .as_ref()?;
-    let state = flow_ui::read(&paths, id)?;
-    Some((id.clone(), state["status"].as_str()?.into()))
+        .as_ref();
+    let cutoff = super::flow_display::dismissed_at(&paths);
+    let read = |id: &str| {
+        let state = flow_ui::read(&paths, id)?;
+        let status = state["status"].as_str()?;
+        super::flow_display::visible_state(&state, cutoff)
+            .then(|| (id.to_owned(), status.to_owned()))
+    };
+    id.and_then(|id| read(id)).or_else(|| {
+        cutoff
+            .and_then(|_| flow_ui::discover(&paths))
+            .and_then(|id| read(&id))
+    })
 }
 unsafe fn set_text(hwnd: HWND, id: i32, text: &str) {
     let Ok(child) = GetDlgItem(Some(hwnd), id) else {
@@ -286,8 +296,8 @@ unsafe fn visible(hwnd: HWND, id: i32, show: bool) {
 unsafe fn refresh(hwnd: HWND) {
     let paths = SignalPaths::default();
     reap_realtime_child(&paths);
-    let _ = current();
-    let id = BOUND_FLOW.get().and_then(|id| id.as_deref());
+    let current = current();
+    let id = current.as_ref().map(|(id, _)| id.as_str());
     refresh_with(hwnd, &paths, id);
 }
 
@@ -462,10 +472,11 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
     let repair = paths.execution_generation().is_err();
     let discovered_state = id.and_then(|id| flow_ui::read(paths, id));
     let recoverable = discovered_state.as_ref().is_some_and(|state| {
-        matches!(
-            state["status"].as_str(),
-            Some("running" | "paused" | "needs_review" | "stopped")
-        )
+        super::flow_display::visible_state(state, super::flow_display::dismissed_at(paths))
+            && matches!(
+                state["status"].as_str(),
+                Some("running" | "paused" | "needs_review" | "stopped")
+            )
     });
     let id = id.filter(|_| recoverable);
     let state = id.and_then(|id| flow_ui::read(paths, id));
