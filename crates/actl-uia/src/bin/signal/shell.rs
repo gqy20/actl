@@ -826,6 +826,7 @@ unsafe fn primary(hwnd: HWND, control: model::Control) {
         model::Control::RealtimeTakeover { session_id } => SignalPaths::default()
             .request_realtime(&session_id, "takeover")
             .map_err(|e| format!("实时会话接管请求失败：{e}")),
+        model::Control::RealtimeStart => super::controls::start_realtime_from_signal(),
         model::Control::Details => {
             details(hwnd);
             Ok(())
@@ -915,7 +916,7 @@ fn hover_card(
 
 fn legend_card(v: &model::View) -> Vec<String> {
     let (name, hint) = match v.mode {
-        model::Mode::Idle => ("空闲", "无任务无调用"),
+        model::Mode::Idle => ("准备开始", "点击右侧麦克风开始实时会话"),
         model::Mode::Background => ("后台处理", "只读查询进行中，不动你的键鼠"),
         model::Mode::Running => ("运行中", "自动化正在执行"),
         model::Mode::Preparing => ("准备中", "动作预告已上屏，即将执行"),
@@ -957,7 +958,7 @@ fn idle_card(
         ),
         None => "暂无活动记录".into(),
     };
-    let mut lines = vec![format!("空闲 · {last}")];
+    let mut lines = vec![format!("准备开始 · {last}")];
     lines.push(
         if paths.preauthorized() {
             "自动：开（托盘右键可关闭；让行与急停仍有效）"

@@ -60,10 +60,10 @@ p { margin: 0; }
 .reason { margin-top: 8px; font-size: 13px; line-height: 1.7; color: #6e6b67; }
 .reason:first-child { margin-top: 0; font-size: 14px; }
 #feedback { margin-top: 12px; color: #b94d2b; }
-#detail-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 20px; padding: 4px; border: 1px solid #d8cbb8; border-radius: 10px; background: #efe4d2; }
-#detail-tabs button { border: 0; border-radius: 7px; background: transparent; color: #6e6b67; padding: 7px 12px; }
-#detail-tabs button[aria-selected='true'] { color: #1a2942; background: #d7653a; box-shadow: 0 1px 2px rgb(26 41 66 / 12%); }
-#detail-tabs button:hover { color: #1a2942; background: #f7f0e4; }
+#detail-tabs { display: flex; gap: 28px; margin-top: 20px; border-bottom: 1px solid #d8cbb8; }
+#detail-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; color: #6e6b67; padding: 7px 2px 8px; }
+#detail-tabs button[aria-selected='true'] { color: #1a2942; border-bottom-color: #d7653a; }
+#detail-tabs button:hover { color: #b94d2b; }
 pre { font: inherit; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; color: #6e6b67; margin: 12px 0 4px; max-height: 200px; overflow: auto; scrollbar-width: thin; scrollbar-color: #c9bba8 transparent; }
 #diagnostics { font-size: 12px; }
 .preview { background: #f7f0e4; min-height: 100vh; padding: 28px; }

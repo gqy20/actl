@@ -41,6 +41,7 @@ pub enum Control {
     Continue { flow: String },
     RealtimePause { session_id: String },
     RealtimeTakeover { session_id: String },
+    RealtimeStart,
     Details,
 }
 impl Control {
@@ -50,6 +51,7 @@ impl Control {
             Self::Continue { .. } => "检查并继续",
             Self::RealtimePause { .. } => "暂停会话",
             Self::RealtimeTakeover { .. } => "接管桌面",
+            Self::RealtimeStart => "开始实时会话",
             Self::Details => "查看状态与原因",
         }
     }
@@ -200,16 +202,25 @@ pub fn pause_pending_view(
 pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Option<bool>) -> View {
     let selected = selected(states, now);
     let Some(s) = selected else {
+        let mode = if stop_ms.is_some() {
+            Mode::StopRequested
+        } else if busy != Some(false) {
+            Mode::Unknown
+        } else {
+            Mode::Idle
+        };
         return View {
-            control: Control::Details,
-            control_hint: Control::Details.label().into(),
-            mode: if stop_ms.is_some() {
-                Mode::StopRequested
-            } else if busy != Some(false) {
-                Mode::Unknown
+            control: if mode == Mode::Idle {
+                Control::RealtimeStart
             } else {
-                Mode::Idle
+                Control::Details
             },
+            control_hint: if mode == Mode::Idle {
+                Control::RealtimeStart.label().into()
+            } else {
+                Control::Details.label().into()
+            },
+            mode,
             label: if stop_ms.is_some() {
                 "已请求停止"
             } else if busy == Some(true) {
@@ -217,7 +228,7 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
             } else if busy.is_none() {
                 "输入状态未知"
             } else {
-                "actl · 空闲"
+                "准备开始"
             }
             .into(),
             effects: Default::default(),
@@ -228,10 +239,10 @@ pub fn view(states: &[SessionState], now: u64, stop_ms: Option<u64>, busy: Optio
                     "已请求停止\n等待当前操作结束"
                 }
             } else {
-                "空闲\n暂无操作"
+                "准备开始\n点击右侧麦克风开始实时会话"
             }
             .into(),
-            second: ["actl".into(), "空闲".into(), "右键托盘更多".into()],
+            second: ["ACTL".into(), "准备开始".into(), "右键托盘更多".into()],
             elapsed: None,
         };
     };

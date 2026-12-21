@@ -44,8 +44,8 @@ const CONTROLS: &[(i32, &str, i32, i32, i32, i32)] = &[
     (106, "", 24, 256, 512, 160),
     (14, "诊断", 280, 220, 248, 32),
     (107, "", 24, 256, 512, 160),
-    (104, "F12", 184, 393, 64, 22),
-    (12, "急停", 24, 388, 80, 32),
+    (104, "F12", 160, 393, 64, 22),
+    (12, "急停", 24, 388, 104, 32),
     (13, "修复运行状态", 24, 388, 148, 32),
 ];
 unsafe fn text_height(hwnd: HWND, id: i32, dpi: u32, cap: i32) -> i32 {
@@ -163,9 +163,9 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
                 12 | 13 if has_action => 184,
                 104 => {
                     if has_action {
-                        276
+                        300
                     } else {
-                        116
+                        144
                     }
                 }
                 _ => x,
@@ -173,11 +173,13 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
             let (y, height) = match id {
                 100 => (112, body_height),
                 101 => (feedback_y, text_height(hwnd, 101, dpi, 64)),
-                10 | 11 | 18 => (footer_y, height),
+                10 | 11 => (footer_y, height),
+                18 if has_action => (footer_y, height),
                 17 | 14 => (tabs_y, height),
                 106 | 107 => (tabs_y + 36, detail_height),
                 12 | 13 => (footer_y, height),
                 104 => (footer_y + 5, height),
+                18 if !has_action => (20, height),
                 _ => (y, height),
             };
             let _ = SetWindowPos(
@@ -408,8 +410,7 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         refresh_realtime(hwnd, &realtime);
         return;
     }
-    visible(hwnd, 18, true);
-    set_text(hwnd, 18, "实时会话");
+    visible(hwnd, 18, false);
     visible(hwnd, 10, false);
     visible(hwnd, 11, false);
     visible(hwnd, 12, false);
@@ -438,11 +439,11 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
     } else {
         super::ui_text::Summary {
             title: "●  ACTL".into(),
-            status: "空闲".into(),
+            status: "准备开始".into(),
             body: if stopped {
                 "上一轮已停止。新任务可直接发起。"
             } else {
-                "暂无会话。可从状态条启动实时会话。"
+                "点击状态条上的麦克风开始。"
             }
             .into(),
         }
@@ -503,8 +504,9 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
     visible(hwnd, 10, running);
     visible(hwnd, 11, resumable);
     visible(hwnd, 13, stopped || repair);
-    visible(hwnd, 12, !stopped);
-    visible(hwnd, 104, !stopped);
+    let has_session = state.is_some();
+    visible(hwnd, 12, has_session && !stopped);
+    visible(hwnd, 104, has_session && !stopped);
     let pause_pending = flow.as_ref().is_some_and(|(id, _)| {
         flow_ui::pending(id, false)
             || paths
@@ -637,7 +639,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             flow_ui::clear_message();
             set_text(hwnd, 101, "");
             if wp.0 & 0xffff == 18 {
-                if let Err(error) = start_realtime_process() {
+                if let Err(error) = start_realtime_from_signal() {
                     LOCAL_ERROR.with(|e| *e.borrow_mut() = error);
                 }
                 refresh(hwnd);
@@ -692,7 +694,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-fn start_realtime_process() -> Result<(), String> {
+pub(super) fn start_realtime_from_signal() -> Result<(), String> {
     let already_running = REALTIME_CHILD.with(|slot| -> Result<bool, String> {
         let mut child = slot.borrow_mut();
         if let Some(process) = child.as_mut() {
