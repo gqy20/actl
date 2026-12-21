@@ -2,8 +2,8 @@
 * { box-sizing: border-box; }
 body { margin: 0; font-size: 14px; line-height: 1.6; }
 #root { width: 100%; }
-#content { padding: 20px 24px 18px; }
-.session-header { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; color: #6e6b67; }
+#content { padding: 18px 24px 16px; }
+.session-header { display: flex; align-items: center; gap: 10px; height: 46px; margin-bottom: 12px; color: #6e6b67; }
 .session-mark { font-size: 14px; color: #d7653a; }
 .session-name { font-size: 18px; letter-spacing: .08em; }
 [hidden] { display: none !important; }
@@ -80,7 +80,7 @@ pre { font: inherit; font-size: 13px; line-height: 1.6; white-space: pre-wrap; o
 #preview-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; gap: 18px; }
 #preview-title { font-size: 18px; font-weight: 500; color: #c6ced4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #preview-header > :last-child { white-space: nowrap; color: #b1b8be; }
-#preview-footer { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 10px; padding-top: 12px; margin-top: 10px; border-top: 1px solid #d8cbb8; }
+#preview-footer { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 10px; padding-top: 8px; margin-top: 10px; }
 #preview-footer button { min-height: 34px; border-radius: 8px; padding: 4px 16px; }
 .primary { border: 0; background: #d7653a; color: #fffaf2; min-width: 132px; }
 .danger { border: 1px solid #b94d2b; background: transparent; color: #9d392b; min-width: 96px; }

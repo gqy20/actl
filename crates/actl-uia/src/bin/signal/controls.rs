@@ -149,9 +149,9 @@ unsafe fn layout(hwnd: HWND, dpi: u32) {
         hwnd,
         RECT {
             left: px(24),
-            top: px(64),
+            top: 0,
             right: px(536),
-            bottom: px(64 + body_height),
+            bottom: px(body_height),
         },
     );
     for &(id, _, x, y, width, height) in CONTROLS {
