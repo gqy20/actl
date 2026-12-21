@@ -25,6 +25,7 @@ static MENU_RECORD: Mutex<Option<(usize, bool)>> = Mutex::new(None);
 /// 会话);序号随前置动态项(流程/录制)有无漂移,menu_action 按存储序号
 /// 匹配(menu() 同轮写入)。
 static MENU_CLOSE: Mutex<Option<usize>> = Mutex::new(None);
+static MENU_REALTIME: Mutex<Option<usize>> = Mutex::new(None);
 static CURSOR: Mutex<Option<ActionCursor>> = Mutex::new(None);
 static PREPARING: Mutex<String> = Mutex::new(String::new());
 static CAPTURES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -687,6 +688,10 @@ unsafe fn menu(hwnd: HWND) {
     if let Ok(mut stored) = MENU_RECORD.lock() {
         *stored = Some((lines.len(), start_recording)); // lines.len() = 1-based 序号
     }
+    lines.push("实时会话".into());
+    if let Ok(mut stored) = MENU_REALTIME.lock() {
+        *stored = Some(lines.len());
+    }
     lines.push("退出".into());
     if let Ok(mut stored) = MENU_CLOSE.lock() {
         *stored = Some(lines.len()); // lines.len() = 1-based 序号
@@ -713,6 +718,15 @@ unsafe fn menu_action(hwnd: HWND, cmd: usize) {
         super::handoff::revoke();
         publish_lease(&SignalPaths::default(), "closed");
         let _ = DestroyWindow(hwnd);
+        tick(hwnd);
+        return;
+    }
+    if let Some(cmd_realtime) = MENU_REALTIME.lock().ok().and_then(|slot| *slot)
+        && cmd == cmd_realtime
+    {
+        if let Err(error) = super::controls::start_realtime_from_signal() {
+            super::popup::show(hwnd, vec!["实时会话未启动".into(), error], false);
+        }
         tick(hwnd);
         return;
     }

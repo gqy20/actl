@@ -9,6 +9,7 @@
 - **Realtime Agent Session**：接入 Qwen Realtime WebSocket、本地 actl 只读 function calling、YAML 提示词、会话控制、实时音频与屏幕采集，以及脱敏事件审计。实时链路独立于 `decide` 和 MCP，设计见 [docs/86-realtime-agent-session.md](docs/86-realtime-agent-session.md)。
 - **Realtime 连接稳定性**：改用 rustls、优先 IPv4 并限制 TCP 连接等待，修复部分 Windows 网络环境下 DashScope WebSocket 停在 connecting 的问题。
 - **Realtime 审计链路**：补齐会话结束、DNS/TCP、WebSocket 握手、提示词加载、session.update、音频采集和屏幕采集事件，并为采集失败记录退出码、stderr 与错误原因；媒体实现拆到独立模块，便于后续按事件追溯。
+- **Realtime 启动入口**：右键菜单新增“实时会话”，React 详情页空闲态显示麦克风启动按钮，两者都直接启动同一个 `actl-realtime.exe` 子进程。
 - **Realtime 媒体治理**：屏幕帧支持 1280 宽度下采样、内容变化门控和有界滚动上下文，文本请求按 Qwen 协议先预热静音音频、提交视觉帧再发送 `response.create`，语音 turn 在音频提交前刷新并在 VAD 边界自动请求响应。采集审计记录 stdout 字节数、JPEG 校验、退出码、stderr、接受与提交计数，服务端错误记录错误码和消息，VAD 记录开始、停止和音频 commit。function call 分为 fast 执行和 deep 核验模式，审计记录包含响应延迟与 token 用量。
 - **Realtime 显示与控制**：`actl-signal` 增加会话状态条、详情面板、暂停、接管、继续和停止控制，并绑定会话身份避免旧会话误操作。
 - **桌面运行时治理**：补齐失败证据、弹层认领、版本化修订续跑、幂等步骤、自动续跑标注、升级判定离线校准和桌面交接控制。

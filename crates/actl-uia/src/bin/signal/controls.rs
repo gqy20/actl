@@ -429,7 +429,7 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
             body: if stopped {
                 "上一轮已停止。新任务可直接发起。"
             } else {
-                "点击状态条上的麦克风开始。"
+                "点击麦克风开始实时会话。"
             }
             .into(),
         }
@@ -549,7 +549,10 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         .as_ref()
         .map(|s| super::ui_text::step_records(s, plan.as_ref()))
         .unwrap_or_else(|| "步骤记录暂不可读。".into());
-    let primary_label = if running {
+    let start_realtime = id.is_none() && paths.read_realtime().is_none();
+    let primary_label = if start_realtime {
+        "🎙 开始"
+    } else if running {
         if pause_pending {
             "正在暂停"
         } else {
@@ -575,7 +578,7 @@ pub(super) unsafe fn refresh_with(hwnd: HWND, paths: &SignalPaths, id: Option<&s
         "version":1, "title":"● ACTL", "status":status_line,
         "tone":if stopped { "error" } else { match status { Some("completed") => "done", Some("running") => "working", Some("paused" | "needs_review") => "waiting", Some("failed" | "stopped") => "error", _ => "neutral" } },
         "body":summary.body, "records":records, "diagnostics":diagnostic.replace("\r\n", "\n"), "feedback":feedback,
-        "primary":primary_label, "primaryEnabled":(running && !pause_pending) || (resumable && ready && !resume_pending),
+        "primary":primary_label, "primaryEnabled":start_realtime || (running && !pause_pending) || (resumable && ready && !resume_pending),
         "stop":stop_label, "shortcut":if state.is_some() && !stopped { "Ctrl+Alt+F12" } else { "" }
     }).to_string();
     super::web_details::tick(hwnd, &json);
@@ -618,6 +621,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         .map_err(|e| format!("实时会话控制失败：{e}"))
                 } else if let Some((id, status)) = current() {
                     super::shell::flow_action(&id, status != "running")
+                } else if command == "primary" {
+                    start_realtime_from_signal()
                 } else {
                     Err("没有可操作的会话".into())
                 };
