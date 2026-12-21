@@ -118,7 +118,9 @@ crate 名 [actl-cli](https://crates.io/crates/actl-cli),二进制名 `actl`;work
 **直接下载**(免包管理器):从 [Releases](https://github.com/gqy20/actl/releases/latest) 下载完整 ZIP,把
 `actl.exe` 和同版本 `actl-signal.exe` 保存在同一目录,并把该目录加入 PATH。
 只读操作装一个 `actl.exe` 就够;桌面写操作需要信号条就绪并在上面放行。
-完整 ZIP 包含 `actl.exe`、`actl-signal.exe`、`skills/actl/`、README 和 LICENSE。
+完整 ZIP 包含 `actl.exe`、`actl-signal.exe`、`actl-mcp.exe`、`actl-realtime.exe`、
+`skills/actl/`、README 和 LICENSE。Realtime 会话仍需本机安装 ffmpeg，并通过
+`actl-realtime --capture-media` 显式启动。
 
 **给 Agent 加载技能**:技能入口是 `skills/actl/SKILL.md`,应用知识、错误说明和流程索引在同目录。
 解压 ZIP 不会自动安装技能;按所用 Agent 的技能配置方式,将完整的 `skills/actl`

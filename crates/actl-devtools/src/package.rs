@@ -65,7 +65,12 @@ pub fn build(root: &Path, binaries: &Path, out: &Path, version: &str) -> Result<
     for name in ["README.md", "LICENSE", "skills"] {
         collect(root, &root.join(name), &mut entries)?;
     }
-    for name in ["actl.exe", "actl-signal.exe", "actl-mcp.exe"] {
+    for name in [
+        "actl.exe",
+        "actl-signal.exe",
+        "actl-mcp.exe",
+        "actl-realtime.exe",
+    ] {
         entries.insert(name.into(), fs::read(binaries.join(name)).map_err(io)?);
     }
     for name in [
@@ -197,6 +202,7 @@ mod tests {
         fs::write(root.join("actl.exe"), "CLI").unwrap();
         fs::write(root.join("actl-signal.exe"), "display").unwrap();
         fs::write(root.join("actl-mcp.exe"), "mcp").unwrap();
+        fs::write(root.join("actl-realtime.exe"), "realtime").unwrap();
         let out = root.join("dist");
         let r = build(&crate::root(), &root, &out, "test").unwrap();
         assert_eq!(r["verified"], true);

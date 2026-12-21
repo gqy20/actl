@@ -1,11 +1,11 @@
 //! `cargo xtask install`——把发布布局安装到用户目录并建立链接(免管理员):
-//! 版本目录 + current junction + bin 硬链接×3 + skills junction×2。
+//! 版本目录 + current junction + bin 硬链接×4 + skills junction×2。
 //!
 //! 布局(2026-10-11 用户授权安装链接):
 //! ```text
-//! ~/.local/share/actl/<label>/   发布布局本体(exe×3 + README/LICENSE + skills/)
+//! ~/.local/share/actl/<label>/   发布布局本体(exe×4 + README/LICENSE + skills/)
 //! ~/.local/share/actl/current    junction → <label>(升级只重指这一个)
-//! ~/.local/bin/actl{,-signal,-mcp}.exe   硬链接 → current/(升级重建)
+//! ~/.local/bin/actl{,-signal,-mcp,-realtime}.exe   硬链接 → current/(升级重建)
 //! ~/.local/bin/skills            junction → current/skills(pack 注入的 exe 旁回退)
 //! ~/.agents/skills/actl          junction → current/skills/actl(agent 知识面)
 //! ```
@@ -20,7 +20,12 @@ use std::path::{Path, PathBuf};
 
 use crate::{Args, Result};
 
-const EXES: [&str; 3] = ["actl.exe", "actl-signal.exe", "actl-mcp.exe"];
+const EXES: [&str; 4] = [
+    "actl.exe",
+    "actl-signal.exe",
+    "actl-mcp.exe",
+    "actl-realtime.exe",
+];
 
 pub fn run(args: &Args) -> Result<Value> {
     let label = args
@@ -58,7 +63,7 @@ pub fn run(args: &Args) -> Result<Value> {
     install_from(&staged, label, &home)
 }
 
-/// 校验并落位:staged 目录须为完整发布布局(exe×3 + skills/actl/apps)。
+/// 校验并落位:staged 目录须为完整发布布局(exe×4 + skills/actl/apps)。
 pub(crate) fn install_from(staged: &Path, label: &str, home: &Path) -> Result<Value> {
     verify_layout(staged)?;
     let base = home.join(".local").join("share").join("actl");
@@ -80,7 +85,7 @@ pub(crate) fn install_from(staged: &Path, label: &str, home: &Path) -> Result<Va
     let mut linked = Vec::new();
     // current junction:只替换 reparse 链接,拒绝动真实目录。
     replace_junction(&base.join("current"), &version_dir)?;
-    // bin 硬链接×3 + bin/skills junction(exe 旁 skills 回退的落点)。
+    // bin 硬链接×4 + bin/skills junction(exe 旁 skills 回退的落点)。
     for exe in EXES {
         let link = bin.join(exe);
         if link.symlink_metadata().is_ok() && !link.is_dir() {
@@ -179,7 +184,7 @@ fn verify_layout(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// --release 源:仓库 target/release 三个 exe + README/LICENSE/skills 组装到
+/// --release 源:仓库 target/release 四个 exe + README/LICENSE/skills 组装到
 /// target/install-stage/<label>(不直接进家目录,保持落位原子性)。
 fn stage_from_repo() -> Result<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
