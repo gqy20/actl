@@ -14,7 +14,7 @@ pnpm verify
 
 `pnpm build` 把页面、CSS 和 JS 合并为 `crates/actl-uia/assets/signal-details.html`，必须随源码入库。`pnpm verify` 检查类型、状态样例、构建和嵌入文件一致性，不重写嵌入文件；已接入 `cargo xtask gate` 单点及 CI。
 
-发布 EXE 内嵌此静态页面，不需要 Node/pnpm/Vite，也不启动 HTTP 服务。机器已有 Evergreen WebView2 才加载网页详情；运行时缺失、初始化超过 8 秒或页面进程失败时，保留原生详情和原生操作按钮。不会自动下载运行时。
+发布 EXE 内嵌此 React 静态页面，不需要 Node/pnpm/Vite，也不启动 HTTP 服务。机器已有 Evergreen WebView2 才加载会话详情；运行时缺失、初始化超过 8 秒或页面进程失败时，详情页会明确报告不可用，不切回另一套原生页面。不会自动下载运行时。
 
 WebView 仅渲染 Rust 发送的快照；回传只能是就绪和有界高度消息。页面不包含操作、授权或流程写入通道。暂停、继续、核对、急停和窗口关闭由原生 Win32 控件执行。禁止后续导航、新窗口、网络、HostObjects 和开发工具；文字使用 textContent，CSP 只允许嵌入脚本哈希。详情 profile 位于 SignalPaths/display-webview，与其他浏览器隔离。
 

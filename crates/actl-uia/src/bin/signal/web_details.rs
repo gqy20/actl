@@ -65,7 +65,7 @@ fn fail(hwnd: HWND, error: impl std::fmt::Display) {
     let controller = STATE.with(|slot| {
         if let Some(state) = slot.borrow_mut().as_mut().filter(|s| s.hwnd == hwnd) {
             state.error = Some(format!(
-                "NOT_ACTIONABLE：WebView2 未就绪，使用原生详情。{error}"
+                "NOT_ACTIONABLE：WebView2 未就绪，React 详情页不可用。{error}"
             ));
             state.ready = false;
             state.webview = None;
