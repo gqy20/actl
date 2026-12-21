@@ -1,6 +1,6 @@
 use actl_realtime::{
-    RealtimeConfig, connect_qwen, send_text, serve_function_calls_with_display_and_media,
-    set_read_timeout, spawn_media_capture,
+    RealtimeConfig, connect_qwen, send_text_with_media,
+    serve_function_calls_with_display_and_media, set_read_timeout, spawn_media_capture,
 };
 use serde_json::json;
 
@@ -24,6 +24,12 @@ fn main() {
 
 fn run() -> Result<serde_json::Value, String> {
     let config = RealtimeConfig::from_env()?;
+    let capture_enabled = std::env::args().any(|arg| arg == "--capture-media");
+    let mut media = if capture_enabled {
+        Some(spawn_media_capture()?)
+    } else {
+        None
+    };
     let (mut socket, updated, mut display) = connect_qwen(&config)?;
     set_read_timeout(&mut socket, std::time::Duration::from_millis(250))?;
     let base = json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null)});
@@ -33,15 +39,13 @@ fn run() -> Result<serde_json::Value, String> {
     if let Ok(text) = std::env::var("ACTL_REALTIME_TEXT")
         && !text.trim().is_empty()
     {
-        send_text(&mut socket, &text)?;
+        if let Some(media) = media.as_mut() {
+            send_text_with_media(&mut socket, &text, media, &mut display)?;
+        } else {
+            actl_realtime::send_text(&mut socket, &text)?;
+        }
         display.mark_request();
     }
-    let capture_enabled = std::env::args().any(|arg| arg == "--capture-media");
-    let mut media = if capture_enabled {
-        Some(spawn_media_capture()?)
-    } else {
-        None
-    };
     let handled = serve_function_calls_with_display_and_media(
         &mut socket,
         std::env::var("ACTL_BIN").ok().as_deref(),

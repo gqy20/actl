@@ -137,17 +137,22 @@ Realtime 不另起显示进程，复用 `actl-signal` 的悬浮状态条和可�
 每秒一帧的 JPEG，屏幕帧最长边下采样到 1280。音频设备可用
 `ACTL_REALTIME_AUDIO_DEVICE` 指定，未指定时
 从 DirectShow 设备清单选择第一个音频设备。该开关需要用户显式启动，避免
-后台进程意外打开麦克风或持续读取桌面。采集失败会停止该媒体源，不伪造成功状态。
+后台进程意外打开麦克风或持续读取桌面。每次屏幕采集都会记录 stdout 字节数、JPEG
+校验、退出码、stderr 和错误文本，采集失败会被标记为 rejected，不伪造成功状态。
 
 每个会话还会写入 `realtime-events.jsonl`。记录包含会话 ID、递增序号、毫秒
-时间戳、事件类别、状态、延迟和模型返回的 input/output/total token。屏幕媒体还记录
+时间戳、事件类别、状态、延迟和模型返回的 input/output/total token。服务端 error 事件会记录
+错误码和脱敏消息。屏幕媒体还记录
 帧大小、门控接受次数和实际提交次数。日志只保留
 脱敏摘要，原始音频、截图、密钥、完整提示词和完整模型输出不落盘。
 `ACTL_TRACE=1` 或 `ACTL_TRACE_FILE` 会额外输出 realtime 事件调试打点，仍只走
 stderr 或指定文件，不污染 actl stdout JSON envelope。详情面板同时显示 token
 用量和会话运行时长。`latency_ms` 表示单次 response 从请求发出到
 `response.done` 的耗时，`elapsed_ms` 表示整个会话运行时长，两者不混用。
-屏幕帧只作为视觉输入发送，不单独提交音频缓冲。音频使用简单能量门，检测到
+文本请求会先发送一小段静音 PCM 预热音频缓冲，随后刷新已接受的屏幕帧并 commit，最后发送
+`response.create`。这是 Qwen 图像缓冲的协议要求。语音请求则在音频提交前刷新屏幕帧。
+屏幕帧只作为视觉输入发送，文本路径的静音音频仅用于满足图像缓冲的协议 commit。
+真实音频使用简单能量门，检测到
 连续语音后在静音边界提交，避免每秒屏幕帧触发一次新的模型响应。可以用
 `ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS` 调整帧门控间隔。
 

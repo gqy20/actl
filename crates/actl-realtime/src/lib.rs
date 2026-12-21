@@ -175,10 +175,25 @@ impl RealtimeDisplayPublisher {
                 .request_started_ms
                 .or(Some(actl_core::state::unix_ms()));
         }
+        let detail = if kind == "error" {
+            let code = event
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let message = event
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            format!("code={code};message={message}")
+        } else {
+            kind.to_string()
+        };
         self.audit(
             "received",
             "model_event",
-            Some(kind),
+            Some(&detail),
             AuditMetrics::default(),
         );
     }
@@ -266,9 +281,16 @@ pub type QwenSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 /// framework to the core workspace.
 pub struct MediaCapture {
     audio_rx: Receiver<Vec<u8>>,
-    screen_rx: Receiver<Vec<u8>>,
+    screen_rx: Receiver<ScreenCaptureResult>,
     _audio_thread: JoinHandle<()>,
     _screen_thread: JoinHandle<()>,
+}
+
+struct ScreenCaptureResult {
+    jpeg: Vec<u8>,
+    exit_code: Option<i32>,
+    stderr: String,
+    error: Option<String>,
 }
 
 /// Keeps only changed frames and bounds the visual context attached to the next turn.
@@ -484,15 +506,22 @@ pub fn spawn_media_capture() -> Result<MediaCapture, String> {
                     ])
                     .stderr(Stdio::null())
                     .output();
-                if let Ok(output) = output {
-                    // shortcut: accept a valid JPEG even when gdigrab reports a
-                    // teardown error after emitting one frame, upgrade to a
-                    // dedicated capture API when the backend is replaced.
-                    if image_append_event(&output.stdout).is_ok()
-                        && screen_tx.send(output.stdout).is_err()
-                    {
-                        break;
-                    }
+                let result = match output {
+                    Ok(output) => ScreenCaptureResult {
+                        jpeg: output.stdout,
+                        exit_code: output.status.code(),
+                        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                        error: None,
+                    },
+                    Err(error) => ScreenCaptureResult {
+                        jpeg: Vec::new(),
+                        exit_code: None,
+                        stderr: String::new(),
+                        error: Some(error.to_string()),
+                    },
+                };
+                if screen_tx.send(result).is_err() {
+                    break;
                 }
                 let elapsed = started.elapsed();
                 if elapsed < std::time::Duration::from_millis(1000) {
@@ -690,8 +719,10 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                     silent_chunks = 0;
                 }
             }
-            while let Ok(jpeg) = media.screen_rx.try_recv() {
-                if screen_gate.accept(&jpeg, actl_core::state::unix_ms()) {
+            while let Ok(result) = media.screen_rx.try_recv() {
+                if let Some(jpeg) =
+                    process_screen_capture(result, &mut screen_gate, display.as_deref_mut())
+                {
                     accepted_screen_frames = accepted_screen_frames.saturating_add(1);
                     if let Some(display) = display.as_deref_mut() {
                         let detail = format!(
@@ -701,7 +732,7 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                             visual_context.len()
                         );
                         display.audit(
-                            "accepted",
+                            "queued",
                             "screen_frame",
                             Some(&detail),
                             AuditMetrics::default(),
@@ -786,6 +817,44 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
     Ok(handled)
 }
 
+fn process_screen_capture(
+    result: ScreenCaptureResult,
+    gate: &mut ScreenFrameGate,
+    mut display: Option<&mut RealtimeDisplayPublisher>,
+) -> Option<Vec<u8>> {
+    let valid_jpeg = image_append_event(&result.jpeg).is_ok();
+    let detail = format!(
+        "bytes={};jpeg_valid={};exit_code={};stderr={};error={}",
+        result.jpeg.len(),
+        valid_jpeg,
+        result
+            .exit_code
+            .map_or_else(|| "none".to_string(), |code| code.to_string()),
+        result.stderr.replace(['\r', '\n'], " "),
+        result.error.as_deref().unwrap_or("")
+    );
+    if let Some(display) = display.as_deref_mut() {
+        display.audit(
+            if valid_jpeg { "captured" } else { "rejected" },
+            "screen_capture",
+            Some(&detail),
+            AuditMetrics::default(),
+        );
+    }
+    if !valid_jpeg || !gate.accept(&result.jpeg, actl_core::state::unix_ms()) {
+        return None;
+    }
+    if let Some(display) = display {
+        display.audit(
+            "accepted",
+            "screen_frame",
+            Some(&format!("bytes={}", result.jpeg.len())),
+            AuditMetrics::default(),
+        );
+    }
+    Some(result.jpeg)
+}
+
 fn audio_has_signal(pcm: &[u8]) -> bool {
     let (samples, _) = pcm.as_chunks::<2>();
     let active = samples
@@ -857,6 +926,76 @@ pub fn send_text<S: Read + Write>(socket: &mut WebSocket<S>, text: &str) -> Resu
             .map_err(|e| format!("text input send failed: {e}"))?;
     }
     Ok(())
+}
+
+pub fn send_text_with_media<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    text: &str,
+    media: &mut MediaCapture,
+    display: &mut RealtimeDisplayPublisher,
+) -> Result<(), String> {
+    let mut gate = ScreenFrameGate::new(
+        env::var("ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(900),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+    let mut image_submitted = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match media.screen_rx.recv_timeout(remaining) {
+            Ok(result) => {
+                if let Some(jpeg) = process_screen_capture(result, &mut gate, Some(&mut *display)) {
+                    send_audio(socket, &[0; 640])?;
+                    display.audit(
+                        "primed",
+                        "audio_buffer",
+                        Some("bytes=640;reason=image_protocol"),
+                        AuditMetrics::default(),
+                    );
+                    send_screen_frame(socket, &jpeg)?;
+                    image_submitted = true;
+                    display.audit(
+                        "submitted",
+                        "screen_frame",
+                        Some(&format!("bytes={};reason=text_input", jpeg.len())),
+                        AuditMetrics::default(),
+                    );
+                    while let Ok(result) = media.screen_rx.try_recv() {
+                        if let Some(jpeg) =
+                            process_screen_capture(result, &mut gate, Some(&mut *display))
+                        {
+                            send_screen_frame(socket, &jpeg)?;
+                            image_submitted = true;
+                            display.audit(
+                                "submitted",
+                                "screen_frame",
+                                Some(&format!("bytes={};reason=text_input", jpeg.len())),
+                                AuditMetrics::default(),
+                            );
+                        }
+                    }
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if image_submitted {
+        commit_input(socket)?;
+        display.audit(
+            "committed",
+            "screen_frame",
+            Some("reason=text_input"),
+            AuditMetrics::default(),
+        );
+    }
+    send_text(socket, text)
 }
 
 pub fn send_audio<S: Read + Write>(socket: &mut WebSocket<S>, pcm: &[u8]) -> Result<(), String> {
