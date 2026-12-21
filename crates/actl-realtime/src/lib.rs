@@ -687,12 +687,28 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
             while let Ok(pcm) = media.audio_rx.try_recv() {
                 send_audio(socket, &pcm)?;
                 if audio_has_signal(&pcm) {
+                    if !speech_active && let Some(display) = display.as_deref_mut() {
+                        display.audit(
+                            "started",
+                            "audio_vad",
+                            Some(&format!("bytes={}", pcm.len())),
+                            AuditMetrics::default(),
+                        );
+                    }
                     speech_active = true;
                     silent_chunks = 0;
                 } else if speech_active {
                     silent_chunks = silent_chunks.saturating_add(1);
                 }
                 if speech_active && silent_chunks >= 25 {
+                    if let Some(display) = display.as_deref_mut() {
+                        display.audit(
+                            "stopped",
+                            "audio_vad",
+                            Some(&format!("silent_chunks={silent_chunks}")),
+                            AuditMetrics::default(),
+                        );
+                    }
                     for jpeg in visual_context.drain_for_turn() {
                         send_screen_frame(socket, &jpeg)?;
                         submitted_screen_frames = submitted_screen_frames.saturating_add(1);
@@ -712,7 +728,16 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                         }
                     }
                     commit_input(socket)?;
+                    socket
+                        .send(Message::Text(response_create_event().to_string().into()))
+                        .map_err(|e| format!("realtime response request failed: {e}"))?;
                     if let Some(display) = display.as_deref_mut() {
+                        display.audit(
+                            "committed",
+                            "audio_buffer",
+                            Some("reason=vad_boundary"),
+                            AuditMetrics::default(),
+                        );
                         display.mark_request();
                     }
                     speech_active = false;
@@ -903,6 +928,10 @@ pub fn image_append_event(jpeg: &[u8]) -> Result<Value, String> {
 
 pub fn input_commit_event() -> Value {
     json!({"event_id": event_id("commit"), "type":"input_audio_buffer.commit"})
+}
+
+pub fn response_create_event() -> Value {
+    json!({"event_id": event_id("response"), "type":"response.create"})
 }
 
 pub fn text_input_events(text: &str) -> [Value; 2] {

@@ -7,7 +7,7 @@
 ### Added
 
 - **Realtime Agent Session**：接入 Qwen Realtime WebSocket、本地 actl 只读 function calling、YAML 提示词、会话控制、实时音频与屏幕采集，以及脱敏事件审计。实时链路独立于 `decide` 和 MCP，设计见 [docs/86-realtime-agent-session.md](docs/86-realtime-agent-session.md)。
-- **Realtime 媒体治理**：屏幕帧支持 1280 宽度下采样、内容变化门控和有界滚动上下文，文本请求按 Qwen 协议先预热静音音频、提交视觉帧再发送 `response.create`，语音 turn 在音频提交前刷新。采集审计记录 stdout 字节数、JPEG 校验、退出码、stderr、接受与提交计数，服务端错误记录错误码和消息。function call 分为 fast 执行和 deep 核验模式，审计记录包含响应延迟与 token 用量。
+- **Realtime 媒体治理**：屏幕帧支持 1280 宽度下采样、内容变化门控和有界滚动上下文，文本请求按 Qwen 协议先预热静音音频、提交视觉帧再发送 `response.create`，语音 turn 在音频提交前刷新并在 VAD 边界自动请求响应。采集审计记录 stdout 字节数、JPEG 校验、退出码、stderr、接受与提交计数，服务端错误记录错误码和消息，VAD 记录开始、停止和音频 commit。function call 分为 fast 执行和 deep 核验模式，审计记录包含响应延迟与 token 用量。
 - **Realtime 显示与控制**：`actl-signal` 增加会话状态条、详情面板、暂停、接管、继续和停止控制，并绑定会话身份避免旧会话误操作。
 - **桌面运行时治理**：补齐失败证据、弹层认领、版本化修订续跑、幂等步骤、自动续跑标注、升级判定离线校准和桌面交接控制。
 - **观察与浏览器能力**：增加有界收集、增量观察、应用位置探测、模板匹配、浏览器等待与收集、shadow DOM 读取、页内弹层门禁和更细的焦点与选区读取通道。

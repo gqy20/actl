@@ -152,8 +152,8 @@ stderr 或指定文件，不污染 actl stdout JSON envelope。详情面板同�
 文本请求会先发送一小段静音 PCM 预热音频缓冲，随后刷新已接受的屏幕帧并 commit，最后发送
 `response.create`。这是 Qwen 图像缓冲的协议要求。语音请求则在音频提交前刷新屏幕帧。
 屏幕帧只作为视觉输入发送，文本路径的静音音频仅用于满足图像缓冲的协议 commit。
-真实音频使用简单能量门，检测到
-连续语音后在静音边界提交，避免每秒屏幕帧触发一次新的模型响应。可以用
+真实音频使用简单能量门，记录 `audio_vad started/stopped`，检测到连续语音后在静音边界
+提交音频并发送 `response.create`，同时记录 `audio_buffer committed`，避免每秒屏幕帧触发一次新的模型响应。可以用
 `ACTL_REALTIME_SCREEN_MIN_INTERVAL_MS` 调整帧门控间隔。
 
 function call 分为快速执行和深度核验两条策略。默认的 `fast` 路径立即派发只读
