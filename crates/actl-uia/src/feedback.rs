@@ -98,8 +98,42 @@ pub(crate) fn window_action(
 
 pub(crate) fn check_stop() -> Result<(), CtlError> {
     actl_core::stop::check_current()?;
+    check_bound_foreground()?;
     crate::display_gate::check_active()?;
     crate::handoff::check()
+}
+
+pub(crate) fn check_stop_now() -> Result<(), CtlError> {
+    actl_core::stop::check_current()?;
+    check_bound_foreground()?;
+    crate::display_gate::check_active()?;
+    crate::handoff::check_now()
+}
+
+pub(crate) fn check_bound_foreground() -> Result<(), CtlError> {
+    let Ok(bound) = std::env::var("ACTL_REALTIME_FOREGROUND_HWND") else {
+        return Ok(());
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let current = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(current, Some(&mut pid));
+    }
+    if pid != 0
+        && bound.parse() == Ok(current.0 as isize)
+        && std::env::var("ACTL_REALTIME_FOREGROUND_PID")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            == Some(pid)
+    {
+        Ok(())
+    } else {
+        Err(CtlError::new(
+            ErrorCode::NotActionable,
+            "the realtime target is no longer foreground",
+        ))
+    }
 }
 
 pub(crate) fn target(elem: &UIElement, window: &str) -> ActionTarget {

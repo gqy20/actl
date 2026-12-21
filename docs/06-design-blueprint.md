@@ -816,6 +816,7 @@ L2  actl commands     机器 schema:全命令+参数的 JSON(agent 自发现入�
   的外部竞态，也不能检测 provider 将同一身份和相同元数据复用于不同业务对象。
 - `type`：SetFocus 后同时核对 UIA 具体控件 RuntimeId/PID 与现有原生前台、焦点锚点。
   注入边界继续检查两种焦点；provider 无法证明焦点时返回 `NOT_ACTIONABLE`，不降级为仅窗口匹配。
+- `scroll <ref> --app X --snapshot ID --up N|--down N` 使用同次快照核对窗口和控件，经过桌面授权，仅启用 UIA Scroll。快照失效或无法完成语义滚动时按错误返回。
 - `type <target> <text> --app X [--paste] [--snapshot ID] [--require-empty] [--verify-value <expected>]`：
   `--require-empty` 要求锚窗已经在前台，并在动作授权及焦点检查后、产生文本输入或写剪贴板前读取同一控件。仅可读取的空字符串允许写入；非空或缺少读取通道时返回 `NOT_ACTIONABLE`，读取故障沿用其错误码。
   可选在原控件上最多等待 2000ms，ValuePattern 优先、不可用时 TextPattern，精确比较完整字符串，

@@ -15,6 +15,7 @@ pub(crate) struct MediaDiagnostic {
 }
 
 pub(crate) struct ScreenCaptureResult {
+    pub(crate) started: std::time::Instant,
     pub(crate) jpeg: Vec<u8>,
     pub(crate) exit_code: Option<i32>,
     pub(crate) stderr: String,
@@ -255,12 +256,14 @@ pub fn spawn_media(screen_enabled: bool) -> Result<MediaCapture, String> {
                 );
                 let result = match output {
                     Ok(output) => ScreenCaptureResult {
+                        started,
                         jpeg: output.stdout,
                         exit_code: output.status.code(),
                         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
                         error: None,
                     },
                     Err(error) => ScreenCaptureResult {
+                        started,
                         jpeg: Vec::new(),
                         exit_code: None,
                         stderr: String::new(),

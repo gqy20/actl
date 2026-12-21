@@ -758,7 +758,6 @@ pub(crate) enum Command {
     },
     /// Scroll an element (UIA Scroll pattern first, physical wheel fallback)
     Scroll {
-        /// Target: scrollable container
         target: String,
         /// Scroll down N notches
         #[arg(long, conflicts_with = "up")]
@@ -766,12 +765,13 @@ pub(crate) enum Command {
         /// Scroll up N notches
         #[arg(long)]
         up: Option<u32>,
-        /// Target window by title substring, or hwnd:<n> (0x ok; survives SPA title changes)
         #[arg(long)]
         app: Option<String>,
-        /// Disambiguate multi-matches by picking the one nearest to this anchor
         #[arg(long)]
         near: Option<String>,
+        /// Bind a ref to its snapshot; require semantic scrolling
+        #[arg(long, requires = "app")]
+        snapshot: Option<String>,
     },
     /// Press and HOLD a key (pair with key-up; abnormal exit leaves it held)
     KeyDown {

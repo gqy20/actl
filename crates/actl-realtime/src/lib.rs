@@ -15,12 +15,15 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket, client_tls_with_config, stream::MaybeTlsStream};
 
+mod interaction;
 mod media;
 mod notepad;
 mod playback;
+mod window_actions;
 pub use media::{MediaCapture, spawn_media, spawn_media_capture};
 use media::{MediaDiagnostic, ScreenCaptureResult};
 pub use notepad::NotepadTrial;
+pub use window_actions::WindowSession;
 
 pub const DEFAULT_MODEL: &str = "qwen3.8-omni-flash-realtime";
 pub const DEFAULT_URL: &str =
@@ -496,8 +499,12 @@ fn event_id(prefix: &str) -> String {
 pub fn connect_qwen(
     config: &RealtimeConfig,
     notepad_enabled: bool,
+    window_session: Option<&str>,
 ) -> Result<(QwenSocket, Value, RealtimeDisplayPublisher), String> {
     let mut display = RealtimeDisplayPublisher::new(&config.model);
+    if let Some(session) = window_session {
+        display.state.session_id = session.to_owned();
+    }
     display.audit(
         "started",
         "session",
@@ -509,7 +516,12 @@ pub fn connect_qwen(
         AuditMetrics::default(),
     );
     display.publish("connecting", "正在连接助手", "", "", "");
-    match open_qwen(config, &mut display, notepad_enabled) {
+    match open_qwen(
+        config,
+        &mut display,
+        notepad_enabled,
+        window_session.is_some(),
+    ) {
         Ok((socket, updated)) => Ok((socket, updated, display)),
         Err(error) => {
             display.finish("failed", "phase=connect");
@@ -523,6 +535,7 @@ fn open_qwen(
     config: &RealtimeConfig,
     display: &mut RealtimeDisplayPublisher,
     notepad_enabled: bool,
+    window_actions_enabled: bool,
 ) -> Result<(QwenSocket, Value), String> {
     let mut request = config
         .url
@@ -636,6 +649,10 @@ fn open_qwen(
     })?;
     if notepad_enabled && let Some(tools) = session["session"]["tools"].as_array_mut() {
         tools.push(notepad::schema());
+    }
+    if window_actions_enabled && let Some(tools) = session["session"]["tools"].as_array_mut() {
+        tools.extend(window_actions::schemas());
+        tools.extend(interaction::schemas());
     }
     socket
         .send(Message::Text(session.to_string().into()))

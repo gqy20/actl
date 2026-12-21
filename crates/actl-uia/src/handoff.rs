@@ -116,10 +116,18 @@ fn query(message: u32) -> Result<usize, CtlError> {
     Ok(result)
 }
 pub(crate) fn check() -> Result<(), CtlError> {
+    check_with_wait(true)
+}
+
+pub(crate) fn check_now() -> Result<(), CtlError> {
+    check_with_wait(false)
+}
+
+fn check_with_wait(wait: bool) -> Result<(), CtlError> {
     if ACTIVE.with(Cell::get) {
         let started = std::time::Instant::now();
         let mut code = query(CHECK_MESSAGE)?;
-        if code == actl_core::handoff::YIELD_BUSY {
+        if wait && code == actl_core::handoff::YIELD_BUSY {
             // 批次3(显示协议 v11):Standing 授权仍在、输入活跃——有界等待安静
             // (≤3s,150ms 轮询),期间急停/停止即时生效;超时才按让行失败。
             // 误触(鼠标一晃/键盘一碰)不再直接打断任务。

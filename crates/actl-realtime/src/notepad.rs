@@ -2,7 +2,7 @@ use super::*;
 use actl_core::state::SignalPaths;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub const TOOL: &str = "actl_notepad_write";
@@ -146,19 +146,48 @@ impl NotepadTrial {
             ])
             .env("ACTL_EXECUTION_GENERATION", &self.generation)
             .env("ACTL_TASK_ID", session_id);
-        run_write(command, interrupted)
+        match run_local(command, interrupted) {
+            Ok((status, value)) => write_result(status, Some(value)),
+            Err("RESULT_UNCERTAIN") => rejected("WRITE_UNCERTAIN"),
+            Err(code) => rejected(code),
+        }
     }
 }
 
-fn run_write(mut command: Command, interrupted: impl Fn() -> bool) -> Value {
-    let Ok(mut child) = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return rejected("LOCAL_LAUNCH_FAILED");
+pub(crate) fn run_local(
+    command: Command,
+    interrupted: impl Fn() -> bool,
+) -> Result<(bool, Value), &'static str> {
+    run_local_with_control(command, interrupted, false)
+}
+
+pub(crate) fn run_cancellable_local(
+    command: Command,
+    interrupted: impl Fn() -> bool,
+) -> Result<(bool, Value), &'static str> {
+    run_local_with_control(command, interrupted, true)
+}
+
+fn run_local_with_control(
+    mut command: Command,
+    interrupted: impl Fn() -> bool,
+    cooperative: bool,
+) -> Result<(bool, Value), &'static str> {
+    if interrupted() {
+        return Err("ABORTED");
+    }
+    command.stdin(if cooperative {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    if cooperative {
+        command.env("ACTL_REALTIME_CANCEL_STDIN", "1");
+    }
+    let Ok(mut child) = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return Err("LOCAL_LAUNCH_FAILED");
     };
+    let mut control = child.stdin.take();
     let stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -169,21 +198,29 @@ fn run_write(mut command: Command, interrupted: impl Fn() -> bool) -> Value {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                return write_result(status.success(), reader.join().ok().flatten());
+                return reader
+                    .join()
+                    .ok()
+                    .flatten()
+                    .map(|value| (status.success(), value))
+                    .ok_or("RESULT_UNCERTAIN");
             }
-            Ok(None) if !interrupted() && Instant::now() < deadline => {
+            Ok(None) if Instant::now() < deadline && (cooperative || !interrupted()) => {
+                if cooperative && interrupted() {
+                    drop(control.take());
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return rejected("WRITE_UNCERTAIN");
+                return Err("RESULT_UNCERTAIN");
             }
         }
     }
 }
 
-fn local_actl(bin: &std::path::Path) -> Command {
+pub(crate) fn local_actl(bin: &std::path::Path) -> Command {
     let mut command = Command::new(bin);
     #[cfg(windows)]
     {
@@ -246,7 +283,7 @@ fn empty_value(value: &Value) -> bool {
     value["data"]["properties"]["value"] == ""
 }
 
-fn rejected(code: &str) -> Value {
+pub(crate) fn rejected(code: &str) -> Value {
     json!({"ok":false,"verified":false,"code":code})
 }
 
@@ -274,12 +311,46 @@ fn write_result(success: bool, envelope: Option<Value>) -> Value {
 
 pub(crate) struct PendingWrite {
     call_id: String,
+    pub(crate) tool: &'static str,
     started: Instant,
     cancel: Arc<AtomicBool>,
+    cancelled_ms: AtomicU64,
     worker: Option<std::thread::JoinHandle<Value>>,
 }
 
 impl PendingWrite {
+    pub(crate) fn cancel(&self) {
+        let _ = self.cancelled_ms.compare_exchange(
+            0,
+            actl_core::state::unix_ms(),
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+    pub(crate) fn spawn(
+        call_id: &str,
+        tool: &'static str,
+        work: impl FnOnce(&AtomicBool) -> Value + Send + 'static,
+    ) -> Self {
+        let started = Instant::now();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
+        let worker = std::thread::spawn(move || work(&cancelled));
+        Self {
+            call_id: call_id.into(),
+            tool,
+            started,
+            cancel,
+            cancelled_ms: AtomicU64::new(0),
+            worker: Some(worker),
+        }
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.worker
             .as_ref()
@@ -299,17 +370,28 @@ impl PendingWrite {
         display: &mut RealtimeDisplayPublisher,
     ) -> Value {
         if cancelled {
-            self.cancel.store(true, Ordering::Release);
+            self.cancel();
         }
         let result = self.finish_worker();
+        let cancelled_ms = self.cancelled_ms.load(Ordering::Acquire);
+        let stop_latency_ms =
+            (cancelled_ms != 0).then(|| actl_core::state::unix_ms().saturating_sub(cancelled_ms));
+        let summary = json!({"ok":result["ok"],"verified":result["verified"],"code":result["code"],"status":result["status"],
+            "steps":result["steps"],"cancel_latency_ms":stop_latency_ms});
         display.audit(
-            if result["ok"] == true {
+            if result["verified"] == true {
                 "verified"
+            } else if result["ok"] == true {
+                "delivered"
             } else {
                 "failed"
             },
-            "notepad_write",
-            Some(&result.to_string()),
+            if self.tool == TOOL {
+                "notepad_write"
+            } else {
+                self.tool
+            },
+            Some(&summary.to_string()),
             AuditMetrics {
                 latency_ms: self.started.elapsed().as_millis() as u64,
                 ..Default::default()
@@ -346,16 +428,9 @@ pub(crate) fn start(
         )));
     };
     let session_id = session_id.to_owned();
-    let started = Instant::now();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancelled = Arc::clone(&cancel);
-    let worker = std::thread::spawn(move || target.write(&draft.text, &session_id, &cancelled));
-    Ok(Ok(PendingWrite {
-        call_id: call_id.into(),
-        started,
-        cancel,
-        worker: Some(worker),
-    }))
+    Ok(Ok(PendingWrite::spawn(call_id, TOOL, move |cancelled| {
+        target.write(&draft.text, &session_id, cancelled)
+    })))
 }
 
 #[cfg(test)]

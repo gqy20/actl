@@ -21,7 +21,7 @@ pub(super) fn note_input(hard: bool) {
         LAST_HARD_MS.store(now, Ordering::SeqCst);
     }
 }
-fn last_input() -> Option<u64> {
+pub(super) fn last_input() -> Option<u64> {
     match LAST_INPUT_MS.load(Ordering::SeqCst) {
         0 => None,
         ms => Some(ms),

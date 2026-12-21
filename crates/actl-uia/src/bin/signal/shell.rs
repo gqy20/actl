@@ -1002,7 +1002,7 @@ fn hover_card(
 
 fn legend_card(v: &model::View) -> Vec<String> {
     let (name, hint) = match v.mode {
-        model::Mode::Idle => ("准备开始", "点击右侧麦克风开始实时会话"),
+        model::Mode::Idle => ("准备开始", "点击麦克风，语音打开、切换或关闭应用窗口"),
         model::Mode::Background => ("后台处理", "只读查询进行中，不动你的键鼠"),
         model::Mode::Running => ("运行中", "自动化正在执行"),
         model::Mode::Preparing => ("准备中", "动作预告已上屏，即将执行"),

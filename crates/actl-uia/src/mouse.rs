@@ -216,14 +216,18 @@ pub fn drag_timed(points: &[actl_core::trajectory::TimedPoint]) -> Result<(), Ct
         return Err(CtlError::protocol("timed drag requires at least one point"));
     };
     let (fx, fy) = normalize(first.x, first.y);
-    send_all(&[
-        mouse_event(abs(MOUSEEVENTF_MOVE), fx, fy, 0),
-        mouse_event(abs(MOUSEEVENTF_LEFTDOWN), fx, fy, 0),
-    ])?;
     let release = |x: i32, y: i32| {
         let (nx, ny) = normalize(x, y);
         let _ = send_raw(&[mouse_event(MOUSEEVENTF_LEFTUP, nx, ny, 0)]);
     };
+    crate::feedback::check_stop()?;
+    if let Err(error) = send_raw(&[
+        mouse_event(abs(MOUSEEVENTF_MOVE), fx, fy, 0),
+        mouse_event(abs(MOUSEEVENTF_LEFTDOWN), fx, fy, 0),
+    ]) {
+        release(first.x, first.y);
+        return Err(error);
+    }
     let mut last_ms = 0u32;
     for point in points {
         let wait = point.t_ms.saturating_sub(last_ms);
@@ -233,7 +237,9 @@ pub fn drag_timed(points: &[actl_core::trajectory::TimedPoint]) -> Result<(), Ct
             return Err(error);
         }
         let (nx, ny) = normalize(point.x, point.y);
-        if let Err(error) = send_all(&[mouse_event(abs(MOUSEEVENTF_MOVE), nx, ny, 0)]) {
+        if let Err(error) = crate::feedback::check_stop_now()
+            .and_then(|()| send_raw(&[mouse_event(abs(MOUSEEVENTF_MOVE), nx, ny, 0)]))
+        {
             release(last.x, last.y);
             return Err(error);
         }

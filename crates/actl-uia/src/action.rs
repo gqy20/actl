@@ -340,7 +340,11 @@ pub fn press_keys_targeted(
 ) -> Result<Option<String>, CtlError> {
     // 前台快拒绝(同 type,2026-10-11):锚窗非前台时 provider 懒激活节流,
     // 昂贵 locate 前先廉价核对+两级激活,仍非前台让行。
-    crate::foreground_gate::ensure_input_foreground(app)?;
+    if std::env::var_os("ACTL_REALTIME_FOREGROUND_HWND").is_some() {
+        crate::feedback::check_stop()?;
+    } else {
+        crate::foreground_gate::ensure_input_foreground(app)?;
+    }
     let _lock = input::InputLock::acquire(timing().lock_wait_ms)?;
     let loc = target.map(|t| locate(app, t, None)).transpose()?;
     // 目标核验(FocusGuard/元素读)与 Release 在区内;注入为键盘通道无 COM。

@@ -9,6 +9,28 @@ use serde::{Deserialize, Serialize};
 pub const REALTIME_EVENT_SCHEMA_VERSION: u32 = 1;
 pub const REALTIME_DISPLAY_SCHEMA_VERSION: u32 = 1;
 pub const REALTIME_AUDIT_SCHEMA_VERSION: u32 = 1;
+pub const WINDOW_SESSION_ENV: &str = "ACTL_REALTIME_WINDOW_SESSION";
+
+pub fn window_action_task(session: &str) -> String {
+    format!("rt-window-{session}")
+}
+
+pub fn is_window_action(action: &str) -> bool {
+    matches!(
+        action,
+        "launch"
+            | "focus-window"
+            | "close-window"
+            | "resize-window"
+            | "click"
+            | "select"
+            | "toggle"
+            | "expand"
+            | "scroll"
+            | "press"
+            | "drag"
+    )
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

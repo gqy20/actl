@@ -12,6 +12,7 @@ thread_local! {
     static LAST_LAYOUT: std::cell::Cell<Option<[i64; 9]>> = const { std::cell::Cell::new(None) };
     static LOCAL_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static REALTIME_CHILD: RefCell<Option<Child>> = const { RefCell::new(None) };
+    static WINDOW_SESSION: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 static BOUND_FLOW: OnceLock<Option<String>> = OnceLock::new();
 use actl_core::state::{SignalPaths, unix_ms};
@@ -299,6 +300,7 @@ pub(super) fn reap_realtime_child(paths: &SignalPaths) {
         match process.try_wait() {
             Ok(Some(_)) => {
                 *child = None;
+                WINDOW_SESSION.with(|session| session.borrow_mut().take());
                 true
             }
             Ok(None) => false,
@@ -315,6 +317,43 @@ pub(super) fn reap_realtime_child(paths: &SignalPaths) {
         state.updated_ms = unix_ms();
         let _ = paths.write_realtime(&state);
     }
+}
+
+pub(super) fn realtime_window_request(
+    paths: &SignalPaths,
+    request: &actl_core::handoff::Request,
+    pid: u32,
+) -> bool {
+    use actl_core::realtime::{is_window_action, window_action_task};
+    WINDOW_SESSION.with(|entry| {
+        let entry = entry.borrow();
+        let Some((session, generation)) = entry.as_ref() else {
+            return false;
+        };
+        if request.generation != *generation
+            || request.task != window_action_task(session)
+            || !is_window_action(&request.action)
+            || paths.stop_requested()
+            || !paths.read_realtime().is_some_and(|state| {
+                state.session_id == *session
+                    && state.is_active()
+                    && !matches!(state.status.as_str(), "paused" | "stopping")
+            })
+            || paths.read_realtime_control(session).is_some_and(|control| {
+                matches!(control.command.as_str(), "pause" | "takeover" | "stop")
+            })
+        {
+            return false;
+        }
+        REALTIME_CHILD.with(|child| {
+            let mut child = child.borrow_mut();
+            let Some(child) = child.as_mut() else {
+                return false;
+            };
+            matches!(child.try_wait(), Ok(None))
+                && actl_uia::evidence::parent_pid(pid) == Some(child.id())
+        })
+    })
 }
 
 unsafe fn refresh_realtime(hwnd: HWND, realtime: &actl_core::realtime::RealtimeDisplayState) {
@@ -788,7 +827,22 @@ pub(super) fn start_realtime_from_signal() -> Result<(), String> {
     if !executable.is_file() {
         return Err(format!("Realtime 程序不存在：{}", executable.display()));
     }
-    let child = Command::new(&executable)
+    let paths = SignalPaths::default();
+    // The companion owns this grant. A caller starting a Realtime executable
+    // directly cannot create the matching in-memory session or process lineage.
+    let grant = paths
+        .execution_generation()
+        .ok()
+        .filter(|_| !paths.stop_requested() && (physical_start() || paths.preauthorized()))
+        .map(|generation| (actl_core::new_snapshot_id(), generation));
+    let mut command = Command::new(&executable);
+    command.env_remove(actl_core::realtime::WINDOW_SESSION_ENV);
+    if let Some((session, _)) = &grant {
+        command
+            .env(actl_core::realtime::WINDOW_SESSION_ENV, session)
+            .env_remove("ACTL_REALTIME_TEXT");
+    }
+    let child = command
         .arg("--capture-media")
         .arg("--mic-only")
         .stdin(Stdio::null())
@@ -798,7 +852,16 @@ pub(super) fn start_realtime_from_signal() -> Result<(), String> {
         .spawn()
         .map_err(|error| format!("启动 Realtime 失败：{error}"))?;
     REALTIME_CHILD.with(|slot| *slot.borrow_mut() = Some(child));
+    WINDOW_SESSION.with(|session| *session.borrow_mut() = grant);
     Ok(())
+}
+
+fn physical_start() -> bool {
+    use windows::Win32::UI::Input::{
+        GetCurrentInputMessageSource, IMO_HARDWARE, INPUT_MESSAGE_SOURCE,
+    };
+    let mut source = INPUT_MESSAGE_SOURCE::default();
+    unsafe { GetCurrentInputMessageSource(&mut source) }.is_ok() && source.originId == IMO_HARDWARE
 }
 pub(super) unsafe fn create_window() -> windows::core::Result<HWND> {
     DETAIL_TAB.with(|v| v.set(0));

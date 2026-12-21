@@ -158,6 +158,9 @@ fn main() {
     if let Ok(generation) = std::env::var("ACTL_EXECUTION_GENERATION") {
         actl_core::stop::bind_generation(generation);
     }
+    if std::env::var_os("ACTL_REALTIME_CANCEL_STDIN").is_some() {
+        actl_core::stop::watch_control_pipe();
+    }
     // Control/query commands must not overwrite the workflow's desktop feedback.
     if matches!(
         &cli.command,
@@ -747,7 +750,15 @@ pub(crate) fn dispatch(command: &Command) -> Result<CommandOutput, CtlError> {
             up,
             app,
             near,
-        } => scroll_cmd(target, *down, *up, app.as_deref(), near.as_deref()),
+            snapshot,
+        } => scroll_cmd(
+            target,
+            *down,
+            *up,
+            app.as_deref(),
+            near.as_deref(),
+            snapshot.as_deref(),
+        ),
         Command::KeyDown {
             keys,
             duration,

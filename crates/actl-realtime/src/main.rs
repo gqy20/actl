@@ -1,5 +1,5 @@
 use actl_realtime::{
-    NotepadTrial, RealtimeConfig, connect_qwen, send_text_with_media, serve_session,
+    NotepadTrial, RealtimeConfig, WindowSession, connect_qwen, send_text_with_media, serve_session,
     set_read_timeout, spawn_media,
 };
 use serde_json::json;
@@ -46,7 +46,16 @@ fn run() -> Result<serde_json::Value, String> {
         }
         _ => None,
     };
-    let (mut socket, updated, mut display) = connect_qwen(&config, notepad.is_some())?;
+    let window_session = if connect_only {
+        None
+    } else {
+        WindowSession::from_companion()
+    };
+    let (mut socket, updated, mut display) = connect_qwen(
+        &config,
+        notepad.is_some(),
+        window_session.as_ref().map(WindowSession::id),
+    )?;
     set_read_timeout(&mut socket, std::time::Duration::from_millis(50))?;
     let base = json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null)});
     if connect_only {
@@ -78,6 +87,7 @@ fn run() -> Result<serde_json::Value, String> {
         Some(&mut display),
         media,
         notepad,
+        window_session,
     ) {
         Ok(handled) => {
             display.finish("completed", &format!("function_calls_handled={handled}"));

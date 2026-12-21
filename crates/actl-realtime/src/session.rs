@@ -21,7 +21,7 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
     display: Option<&mut RealtimeDisplayPublisher>,
     media: Option<MediaCapture>,
 ) -> Result<u64, String> {
-    serve_session(socket, actl_bin, display, media, None)
+    serve_session(socket, actl_bin, display, media, None, None)
 }
 
 pub fn serve_session<S: Read + Write>(
@@ -30,6 +30,7 @@ pub fn serve_session<S: Read + Write>(
     mut display: Option<&mut RealtimeDisplayPublisher>,
     mut media: Option<MediaCapture>,
     mut notepad: Option<NotepadTrial>,
+    window_session: Option<WindowSession>,
 ) -> Result<u64, String> {
     let mut handled = 0_u64;
     let capture_enabled = media.is_some();
@@ -60,6 +61,9 @@ pub fn serve_session<S: Read + Write>(
     let mut accepted_screen_frames = 0_u64;
     let mut submitted_screen_frames = 0_u64;
     let mut pending_write: Option<notepad::PendingWrite> = None;
+    let mut post_action_since = None::<std::time::Instant>;
+    let mut post_action_frame = None;
+    let mut last_shared_frame = None;
     if let Some(display) = display.as_deref_mut()
         && capture_enabled
     {
@@ -83,6 +87,10 @@ pub fn serve_session<S: Read + Write>(
             match control.command.as_str() {
                 "pause" | "takeover" if !paused => {
                     paused = true;
+                    last_shared_frame = None;
+                    if let Some(window_session) = &window_session {
+                        window_session.invalidate_observation();
+                    }
                     notepad.take();
                     playback.take();
                     drop(media.take());
@@ -91,14 +99,11 @@ pub fn serve_session<S: Read + Write>(
                     speech_active = false;
                     silent_chunks = 0;
                     discarded = response_active;
-                    let write_output = pending_write
-                        .take()
-                        .map(|write| write.complete(true, display));
+                    if let Some(write) = pending_write.as_ref() {
+                        write.cancel();
+                    }
                     if response_active {
                         send_control(socket, "response.cancel")?;
-                    }
-                    if let Some(output) = write_output {
-                        send_event(socket, output)?;
                     }
                     send_control(socket, "input_audio_buffer.clear")?;
                     display.publish("paused", "已暂停", "", "", "麦克风和屏幕采集已停止");
@@ -115,6 +120,17 @@ pub fn serve_session<S: Read + Write>(
                 "screen_on" | "screen_off" if capture_enabled && !paused => {
                     let next = control.command == "screen_on";
                     if next != screen_enabled {
+                        last_shared_frame = None;
+                        if let Some(window_session) = &window_session {
+                            window_session.invalidate_observation();
+                        }
+                        if !next
+                            && let Some(write) = pending_write
+                                .as_ref()
+                                .filter(|write| write.tool == interaction::INTERACT)
+                        {
+                            write.cancel();
+                        }
                         drop(media.take());
                         drop(visual_context.drain_for_turn());
                         screen_enabled = next;
@@ -138,25 +154,13 @@ pub fn serve_session<S: Read + Write>(
                 _ => {}
             }
         }
-        if !response_active
-            && !speech_active
-            && pending_write
-                .as_ref()
-                .is_some_and(notepad::PendingWrite::ready)
-            && let Some(write) = pending_write.take()
-            && let Some(display) = display.as_deref_mut()
+        if screen_enabled
+            && let Some(write) = pending_write.as_ref()
+            && write.tool == interaction::INTERACT
+            && write.ready()
+            && !write.cancelled()
         {
-            let output = write.complete(false, display);
-            display.publish(
-                "working",
-                "记事本写入结果",
-                notepad::TOOL,
-                output["item"]["output"].as_str().unwrap_or_default(),
-                "",
-            );
-            send_event(socket, output)?;
-            send_control(socket, "response.create")?;
-            display.mark_request();
+            post_action_since.get_or_insert_with(std::time::Instant::now);
         }
         if let Some(display) = display.as_deref_mut()
             && ((caption_dirty && last_caption.elapsed().as_millis() >= 100)
@@ -202,15 +206,15 @@ pub fn serve_session<S: Read + Write>(
                 if audio_has_signal(&pcm) {
                     if !speech_active && let Some(display) = display.as_deref_mut() {
                         playback.take();
-                        let write_output = pending_write
-                            .take()
-                            .map(|write| write.complete(true, display));
+                        if let Some(window_session) = &window_session {
+                            window_session.invalidate_observation();
+                        }
+                        if let Some(write) = pending_write.as_ref() {
+                            write.cancel();
+                        }
                         if response_active && !discarded {
                             send_control(socket, "response.cancel")?;
                             discarded = true;
-                        }
-                        if let Some(output) = write_output {
-                            send_event(socket, output)?;
                         }
                         display.publish("hearing", "正在收音", "", "", "");
                         display.audit(
@@ -236,6 +240,7 @@ pub fn serve_session<S: Read + Write>(
                     }
                     for jpeg in visual_context.drain_for_turn() {
                         send_screen_frame(socket, &jpeg)?;
+                        last_shared_frame = Some(std::time::Instant::now());
                         submitted_screen_frames = submitted_screen_frames.saturating_add(1);
                         if let Some(display) = display.as_deref_mut() {
                             let detail = format!(
@@ -271,6 +276,14 @@ pub fn serve_session<S: Read + Write>(
                 }
             }
             while let Ok(result) = media.screen_rx.try_recv() {
+                if post_action_frame.is_none()
+                    && post_action_since.is_some_and(|since| result.started >= since)
+                    && result.exit_code == Some(0)
+                    && image_append_event(&result.jpeg).is_ok()
+                {
+                    post_action_frame = Some(result.jpeg);
+                    continue;
+                }
                 if let Some(jpeg) =
                     process_screen_capture(result, &mut screen_gate, display.as_deref_mut())
                 {
@@ -291,6 +304,65 @@ pub fn serve_session<S: Read + Write>(
                     }
                     visual_context.push(jpeg);
                 }
+            }
+        }
+        if pending_write.as_ref().is_some_and(|write| {
+            write.ready()
+                && (write.cancelled()
+                    || (!response_active
+                        && !speech_active
+                        && (!screen_enabled
+                            || post_action_since
+                                .is_none_or(|since| since.elapsed().as_millis() >= 1200)
+                            || post_action_frame.is_some())))
+        }) && let Some(write) = pending_write.take()
+            && let Some(display) = display.as_deref_mut()
+        {
+            let tool = write.tool;
+            let cancelled = write.cancelled();
+            let output = write.complete(cancelled, display);
+            let result = output["item"]["output"]
+                .as_str()
+                .and_then(|json| serde_json::from_str::<Value>(json).ok())
+                .unwrap_or_default();
+            let review = result["code"] == "NEEDS_REVIEW";
+            post_action_since = None;
+            let post_frame = post_action_frame.take();
+            if !cancelled {
+                let summary =
+                    json!({"ok":result["ok"],"code":result["code"],"verified":result["verified"]});
+                display.publish(
+                    "working",
+                    if review {
+                        "等待核对"
+                    } else {
+                        "已收到操作结果"
+                    },
+                    tool,
+                    &summary.to_string(),
+                    if review {
+                        "请检查目标或应用提示"
+                    } else {
+                        ""
+                    },
+                );
+            }
+            send_event(socket, output)?;
+            if !cancelled {
+                if screen_enabled && let Some(jpeg) = post_frame {
+                    send_audio(socket, &[0; 640])?;
+                    send_screen_frame(socket, &jpeg)?;
+                    commit_input(socket)?;
+                    last_shared_frame = Some(std::time::Instant::now());
+                    display.audit(
+                        "submitted",
+                        "screen_frame",
+                        Some("reason=post_action"),
+                        AuditMetrics::default(),
+                    );
+                }
+                send_control(socket, "response.create")?;
+                display.mark_request();
             }
         }
         let event = match read_json(&mut *socket) {
@@ -327,6 +399,9 @@ pub fn serve_session<S: Read + Write>(
             response_active = true;
         }
         if paused || discarded {
+            continue;
+        }
+        if speech_active && kind == "response.function_call_arguments.done" {
             continue;
         }
         if playback_available
@@ -407,6 +482,11 @@ pub fn serve_session<S: Read + Write>(
                     Some("actl_snapshot" | "actl_front_report") => "正在读取当前窗口",
                     Some("actl_get") => "正在读取界面元素",
                     Some(notepad::TOOL) => "准备写入记事本",
+                    Some(window_actions::OPEN) => "正在打开应用",
+                    Some(window_actions::FOCUS) => "正在切换窗口",
+                    Some(window_actions::CLOSE) => "正在关闭窗口",
+                    Some(interaction::INSPECT) => "正在读取当前窗口",
+                    Some(interaction::INTERACT) => "正在操作当前窗口",
                     _ => "正在处理工具请求",
                 },
                 event
@@ -417,8 +497,11 @@ pub fn serve_session<S: Read + Write>(
                 "",
             );
         }
+        let window_action = event["name"].as_str().and_then(window_actions::action);
         if kind == "response.function_call_arguments.done"
-            && (event["name"] == notepad::TOOL || pending_write.is_some())
+            && (event["name"] == notepad::TOOL
+                || pending_write.is_some()
+                || window_action.is_some())
         {
             if pending_write.is_some() {
                 let call_id = event["call_id"]
@@ -429,11 +512,36 @@ pub fn serve_session<S: Read + Write>(
                     function_call_output(call_id, json!({"ok":false,"code":"WRITE_PENDING"})),
                 )?;
             } else {
-                match notepad::start(
-                    &event,
-                    &mut notepad,
-                    display.as_deref().map(RealtimeDisplayPublisher::session_id),
-                )? {
+                let started = if let Some(tool) = window_action {
+                    let call_id = event["call_id"]
+                        .as_str()
+                        .ok_or("function call is missing call_id")?;
+                    match window_session.as_ref().filter(|scope| {
+                        display
+                            .as_deref()
+                            .is_some_and(|display| display.session_id() == scope.id())
+                    }) {
+                        Some(scope) => scope.start(
+                            tool,
+                            &event,
+                            call_id,
+                            screen_enabled
+                                && last_shared_frame
+                                    .is_some_and(|seen| seen.elapsed().as_secs() < 8),
+                        ),
+                        None => Err(function_call_output(
+                            call_id,
+                            notepad::rejected("WINDOW_SESSION_UNAVAILABLE"),
+                        )),
+                    }
+                } else {
+                    notepad::start(
+                        &event,
+                        &mut notepad,
+                        display.as_deref().map(RealtimeDisplayPublisher::session_id),
+                    )?
+                };
+                match started {
                     Ok(write) => pending_write = Some(write),
                     Err(output) => {
                         send_event(socket, output)?;
@@ -505,6 +613,40 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn websocket_cannot_launch_an_app_without_a_window_session() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            send_event(
+                &mut socket,
+                json!({
+                    "type":"response.function_call_arguments.done","call_id":"open-1",
+                    "name":window_actions::OPEN,"arguments":"{\"app\":\"Calculator\"}"
+                }),
+            )
+            .unwrap();
+            let output = read_json(&mut socket).unwrap();
+            assert_eq!(output["item"]["call_id"], "open-1");
+            let result: Value =
+                serde_json::from_str(output["item"]["output"].as_str().unwrap()).unwrap();
+            assert_eq!(result["code"], "WINDOW_SESSION_UNAVAILABLE");
+            assert_eq!(read_json(&mut socket).unwrap()["type"], "response.create");
+            send_event(&mut socket, json!({"type":"response.done"})).unwrap();
+        });
+        let (socket, _) = tungstenite::connect(format!("ws://{address}")).unwrap();
+        assert_eq!(
+            serve_function_calls(socket, Some("must-not-launch")).unwrap(),
+            1
+        );
+        server.join().unwrap();
+    }
 
     #[test]
     fn pause_discards_model_output_and_stop_is_terminal() {

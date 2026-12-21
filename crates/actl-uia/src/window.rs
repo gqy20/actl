@@ -847,6 +847,13 @@ fn close_outcome(
             ));
         }
     }
+    crate::feedback::check_stop()?;
+    if native_hwnd(win) != Some(hwnd) || win.get_process_id().ok() != pid {
+        return Err(CtlError::new(
+            ErrorCode::StaleRef,
+            "close target changed before delivery",
+        ));
+    }
     post_close(hwnd, system_close, &title)?;
     action.delivered();
     Ok(CloseOutcome {

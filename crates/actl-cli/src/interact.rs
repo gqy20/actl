@@ -665,6 +665,7 @@ pub(crate) fn scroll_cmd(
     up: Option<u32>,
     app: Option<&str>,
     near: Option<&str>,
+    snapshot: Option<&str>,
 ) -> Result<CommandOutput, CtlError> {
     let notches = match (down, up) {
         (Some(n), None) => -(n as i32),
@@ -673,7 +674,8 @@ pub(crate) fn scroll_cmd(
         (None, None) => return Err(CtlError::protocol("scroll needs --down N or --up N")),
     };
     let target = actl_core::parse_target(target_raw)?;
-    let (loc, via) = actl_uia::scroll_element(app, &target, near, notches)?;
+    let _replay = replay_guard(snapshot, app)?;
+    let (loc, via) = actl_uia::scroll_element(app, &target, near, notches, snapshot.is_some())?;
     let pointer = if via == "physical-wheel" {
         "move_and_wheel"
     } else {

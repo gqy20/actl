@@ -285,6 +285,17 @@ impl Invocation {
     }
 }
 thread_local! { static CURRENT: RefCell<Option<Invocation>> = const { RefCell::new(None) }; }
+static CONTROL_PIPE_CLOSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A managed child treats EOF from its parent as cancellation of this invocation.
+pub fn watch_control_pipe() {
+    std::thread::spawn(|| {
+        use std::io::Read;
+        let _ = std::io::stdin().read(&mut [0]);
+        CONTROL_PIPE_CLOSED.store(true, std::sync::atomic::Ordering::Release);
+    });
+}
 pub struct Scope(Option<Invocation>);
 impl Scope {
     pub fn enter() -> Self {
@@ -309,6 +320,9 @@ pub fn bind_generation(expected: String) {
     CURRENT.with(|c| *c.borrow_mut() = Some(Invocation(Ok(expected))));
 }
 pub fn check_current() -> Result<(), CtlError> {
+    if CONTROL_PIPE_CLOSED.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(cancelled());
+    }
     CURRENT.with(|c| {
         c.borrow_mut()
             .get_or_insert_with(|| Invocation::capture(&SignalPaths::default()))

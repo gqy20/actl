@@ -634,8 +634,29 @@ pub fn drag_path_physical(
         },
         None => PointerSpec::DragPath { points },
     };
+    let timed_points = match &spec {
+        PointerSpec::DragTimed { points } => points.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
     inject_pointer_at(start.0, start.1, spec, &window, None, || {
         crate::feedback::check_stop()?;
+        if let Some(hwnd) = app.and_then(|anchor| anchor.strip_prefix("hwnd:"))
+            && let Ok(hwnd) = crate::window::parse_hwnd(hwnd)
+            && !timed_points.is_empty()
+        {
+            use windows::Win32::Foundation::{HWND, POINT};
+            use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+            let expected = HWND(hwnd as *mut _);
+            for &(x, y) in &timed_points {
+                let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+                if unsafe { GetAncestor(hit, GA_ROOT) } != expected {
+                    return Err(CtlError::new(
+                        ErrorCode::NotActionable,
+                        "drag path is outside or covered",
+                    ));
+                }
+            }
+        }
         // 与坐标点击同源的准备期复核:窗口未动且路径点仍在窗内
         let current = window_bounds_by_title(&window)?;
         for (x, y) in waypoints {
@@ -843,6 +864,7 @@ pub fn scroll_element(
     target: &Target,
     near: Option<&str>,
     notches: i32,
+    semantic_only: bool,
 ) -> Result<(crate::locate::ResolvedInfo, &'static str), CtlError> {
     use uiautomation::patterns::UIScrollPattern;
     use uiautomation::types::ScrollAmount;
@@ -869,15 +891,32 @@ pub fn scroll_element(
             ScrollAmount::SmallIncrement
         };
         // pattern 宣称支持但调用失败(实测记事本 Document)→ 物理滚轮兜底
-        let mut feedback = actl_core::signal_session::ActionGuard::begin(
-            "scroll",
-            Default::default(),
-            crate::feedback::target(&loc.element, &loc.window_title),
-        );
+        let target = crate::feedback::target(&loc.element, &loc.window_title);
+        let mut authorized = if semantic_only {
+            Some(crate::feedback::prepare(
+                "scroll",
+                Default::default(),
+                target.clone(),
+            )?)
+        } else {
+            None
+        };
+        let mut feedback = authorized.is_none().then(|| {
+            actl_core::signal_session::ActionGuard::begin("scroll", Default::default(), target)
+        });
         crate::feedback::check_stop()?;
-        feedback.executing();
+        let journal = match authorized.as_mut() {
+            Some(guard) => &mut **guard,
+            None => feedback
+                .as_mut()
+                .ok_or_else(|| CtlError::internal("scroll feedback unavailable"))?,
+        };
+        journal.executing();
         let mut ok = true;
         for _ in 0..notches.abs() {
+            if semantic_only {
+                crate::feedback::check_stop()?;
+            }
             if scroll
                 .scroll(uiautomation::types::ScrollAmount::NoAmount, amount)
                 .is_err()
@@ -887,7 +926,7 @@ pub fn scroll_element(
             }
         }
         if ok {
-            feedback.delivered();
+            journal.delivered();
             let percent_after = scroll.get_vertical_scroll_percent().ok();
             uia_ok = match (percent_before, percent_after) {
                 (Some(b), Some(a)) => {
@@ -903,6 +942,12 @@ pub fn scroll_element(
     let info = loc.into_info();
     if uia_ok {
         return Ok((info, "uia-scroll"));
+    }
+    if semantic_only {
+        return Err(CtlError::new(
+            ErrorCode::NotActionable,
+            "snapshot-bound semantic scroll was unavailable or could not be verified",
+        ));
     }
     // 物理兜底:滚轮打在元素 clickable point 上
     let _ = pointer_physical(app, target, near, PointerAction::Wheel { notches }, false)?;

@@ -1,6 +1,22 @@
 mod support;
 
 #[test]
+fn scroll_snapshot_requires_an_explicit_window() {
+    let out = support::IsolatedCommand::new()
+        .command
+        .args(["scroll", "@e1", "--down", "2", "--snapshot", "s1"])
+        .output()
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "PROTOCOL");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--app")
+    );
+}
+#[test]
 fn guarded_draft_still_requires_an_app_and_preserves_literal_argument() {
     let out = support::IsolatedCommand::new()
         .command

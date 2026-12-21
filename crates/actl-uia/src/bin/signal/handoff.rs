@@ -286,6 +286,19 @@ pub fn message(msg: u32, pid: u32) -> usize {
             if owner == pid && s.paused_call.as_deref() == Some(&call) {
                 return USER_PAUSED;
             }
+            if owner == pid
+                && let Some(request) = s.active_request.as_ref()
+                && request.task.starts_with("rt-window-")
+            {
+                if !super::controls::realtime_window_request(&paths, request, pid) {
+                    return CANCELLED;
+                }
+                if super::pardon::last_input()
+                    .is_some_and(|last| unix_ms().saturating_sub(last) < 300)
+                {
+                    return actl_core::handoff::YIELD_BUSY;
+                }
+            }
             return if owner == pid && s.consent.check(&task, seq, unix_ms()) {
                 if msg == FOREGROUND_MESSAGE
                     && let Some(mut request) = s.active_request.clone()
@@ -319,6 +332,10 @@ pub fn message(msg: u32, pid: u32) -> usize {
         if s.deferred.as_deref() == Some(&r.call) {
             return DEFERRED;
         }
+        let realtime_window = r.task.starts_with("rt-window-");
+        if realtime_window && !super::controls::realtime_window_request(&paths, &r, pid) {
+            return CANCELLED;
+        }
         // 强制出卡(ACTL_HANDOFF_FORCE_PANEL=1,调试/验收通道):跳过指纹
         // 信任与全局预授权两个**自动**短路,落到挂起出卡等人。方向收紧——
         // 只会增加人工确认,永不减少;agent 可设(它无法借此获得授权,只会
@@ -327,6 +344,16 @@ pub fn message(msg: u32, pid: u32) -> usize {
         if force_panel() {
             audit(&r, "pending", "force_panel");
         } else {
+            if realtime_window {
+                s.consent
+                    .allow_with_policy(&r.task, seq, unix_ms(), Approval::Standing);
+                super::foreground::transfer(pid, &r);
+                s.foreground_call = Some(r.call.clone());
+                audit(&r, "granted", "realtime_window_session");
+                s.active_request = Some(r.clone());
+                s.active = Some((pid, r.call, r.task));
+                return ALLOWED;
+            }
             // 始终信任此流程(指纹持久信任,与全局预授权正交):请求带计划指纹
             // 且指纹在信任集内 → 与预授权同路径即刻 Standing 授予。模板变更 →
             // 指纹变 → 信任集不匹配 → 重新走出卡确认(用户点一次即再入信任集)。
