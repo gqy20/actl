@@ -605,6 +605,7 @@ pub(crate) fn dispatch(command: &Command) -> Result<CommandOutput, CtlError> {
             near,
             snapshot,
             paste,
+            require_empty,
             verify_value,
         } => type_cmd(
             target,
@@ -614,6 +615,7 @@ pub(crate) fn dispatch(command: &Command) -> Result<CommandOutput, CtlError> {
             snapshot.as_deref(),
             *paste,
             verify_value.as_deref(),
+            *require_empty,
         ),
         Command::Press {
             keys,

@@ -18,8 +18,18 @@ pub fn serve_function_calls_with_display<S: Read + Write>(
 pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
     socket: &mut WebSocket<S>,
     actl_bin: Option<&str>,
+    display: Option<&mut RealtimeDisplayPublisher>,
+    media: Option<MediaCapture>,
+) -> Result<u64, String> {
+    serve_session(socket, actl_bin, display, media, None)
+}
+
+pub fn serve_session<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    actl_bin: Option<&str>,
     mut display: Option<&mut RealtimeDisplayPublisher>,
     mut media: Option<MediaCapture>,
+    mut notepad: Option<NotepadTrial>,
 ) -> Result<u64, String> {
     let mut handled = 0_u64;
     let capture_enabled = media.is_some();
@@ -49,6 +59,7 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
     let execution_mode = ExecutionMode::from_env();
     let mut accepted_screen_frames = 0_u64;
     let mut submitted_screen_frames = 0_u64;
+    let mut pending_write: Option<notepad::PendingWrite> = None;
     if let Some(display) = display.as_deref_mut()
         && capture_enabled
     {
@@ -72,6 +83,7 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
             match control.command.as_str() {
                 "pause" | "takeover" if !paused => {
                     paused = true;
+                    notepad.take();
                     playback.take();
                     drop(media.take());
                     drop(visual_context.drain_for_turn());
@@ -79,8 +91,14 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                     speech_active = false;
                     silent_chunks = 0;
                     discarded = response_active;
+                    let write_output = pending_write
+                        .take()
+                        .map(|write| write.complete(true, display));
                     if response_active {
                         send_control(socket, "response.cancel")?;
+                    }
+                    if let Some(output) = write_output {
+                        send_event(socket, output)?;
                     }
                     send_control(socket, "input_audio_buffer.clear")?;
                     display.publish("paused", "已暂停", "", "", "麦克风和屏幕采集已停止");
@@ -107,6 +125,9 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 }
                 "stop" => {
                     display.publish("stopping", "正在停止", "", "", "");
+                    if let Some(write) = pending_write.take() {
+                        let _ = write.complete(true, display);
+                    }
                     playback.take();
                     drop(media.take());
                     display.state.caption.clear();
@@ -116,6 +137,26 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 }
                 _ => {}
             }
+        }
+        if !response_active
+            && !speech_active
+            && pending_write
+                .as_ref()
+                .is_some_and(notepad::PendingWrite::ready)
+            && let Some(write) = pending_write.take()
+            && let Some(display) = display.as_deref_mut()
+        {
+            let output = write.complete(false, display);
+            display.publish(
+                "working",
+                "记事本写入结果",
+                notepad::TOOL,
+                output["item"]["output"].as_str().unwrap_or_default(),
+                "",
+            );
+            send_event(socket, output)?;
+            send_control(socket, "response.create")?;
+            display.mark_request();
         }
         if let Some(display) = display.as_deref_mut()
             && ((caption_dirty && last_caption.elapsed().as_millis() >= 100)
@@ -161,9 +202,15 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 if audio_has_signal(&pcm) {
                     if !speech_active && let Some(display) = display.as_deref_mut() {
                         playback.take();
+                        let write_output = pending_write
+                            .take()
+                            .map(|write| write.complete(true, display));
                         if response_active && !discarded {
                             send_control(socket, "response.cancel")?;
                             discarded = true;
+                        }
+                        if let Some(output) = write_output {
+                            send_event(socket, output)?;
                         }
                         display.publish("hearing", "正在收音", "", "", "");
                         display.audit(
@@ -256,7 +303,14 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
             {
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if let Some(write) = pending_write.take()
+                    && let Some(display) = display.as_deref_mut()
+                {
+                    let _ = write.complete(true, display);
+                }
+                return Err(error);
+            }
         };
         let kind = event["type"].as_str().unwrap_or_default();
         if kind == "response.done" {
@@ -352,6 +406,7 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                     Some("actl_list_windows") => "正在查看打开的窗口",
                     Some("actl_snapshot" | "actl_front_report") => "正在读取当前窗口",
                     Some("actl_get") => "正在读取界面元素",
+                    Some(notepad::TOOL) => "准备写入记事本",
                     _ => "正在处理工具请求",
                 },
                 event
@@ -361,6 +416,33 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 "",
                 "",
             );
+        }
+        if kind == "response.function_call_arguments.done"
+            && (event["name"] == notepad::TOOL || pending_write.is_some())
+        {
+            if pending_write.is_some() {
+                let call_id = event["call_id"]
+                    .as_str()
+                    .ok_or("function call is missing call_id")?;
+                send_event(
+                    socket,
+                    function_call_output(call_id, json!({"ok":false,"code":"WRITE_PENDING"})),
+                )?;
+            } else {
+                match notepad::start(
+                    &event,
+                    &mut notepad,
+                    display.as_deref().map(RealtimeDisplayPublisher::session_id),
+                )? {
+                    Ok(write) => pending_write = Some(write),
+                    Err(output) => {
+                        send_event(socket, output)?;
+                        send_control(socket, "response.create")?;
+                    }
+                }
+            }
+            handled = handled.saturating_add(1);
+            continue;
         }
         if let Some(messages) =
             handle_function_call_event_with_mode(&event, actl_bin, execution_mode)?
@@ -382,9 +464,7 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
                 );
             }
             for message in messages {
-                socket
-                    .send(Message::Text(message.to_string().into()))
-                    .map_err(|e| format!("realtime function-call response failed: {e}"))?;
+                send_event(socket, message)?;
             }
             if let Some(display) = display.as_deref_mut() {
                 display.mark_request();
@@ -393,7 +473,7 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
         }
         if event.get("type").and_then(Value::as_str) == Some("response.done") {
             if let Some(display) = display.as_deref_mut() {
-                if !speech_active {
+                if !speech_active && pending_write.is_none() {
                     if playback.is_some() {
                         display.publish("answering", "正在播放", "", "", "");
                     } else {
@@ -412,6 +492,12 @@ fn send_control<S: Read + Write>(socket: &mut WebSocket<S>, kind: &str) -> Resul
     socket
         .send(Message::Text(json!({"type":kind}).to_string().into()))
         .map_err(|error| format!("realtime {kind} send failed: {error}"))
+}
+
+fn send_event<S: Read + Write>(socket: &mut WebSocket<S>, event: Value) -> Result<(), String> {
+    socket
+        .send(Message::Text(event.to_string().into()))
+        .map_err(|e| format!("realtime function-call response failed: {e}"))
 }
 
 #[cfg(test)]

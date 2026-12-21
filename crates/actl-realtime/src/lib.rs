@@ -16,9 +16,11 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket, client_tls_with_config, stream::MaybeTlsStream};
 
 mod media;
+mod notepad;
 mod playback;
 pub use media::{MediaCapture, spawn_media, spawn_media_capture};
 use media::{MediaDiagnostic, ScreenCaptureResult};
+pub use notepad::NotepadTrial;
 
 pub const DEFAULT_MODEL: &str = "qwen3.8-omni-flash-realtime";
 pub const DEFAULT_URL: &str =
@@ -493,6 +495,7 @@ fn event_id(prefix: &str) -> String {
 
 pub fn connect_qwen(
     config: &RealtimeConfig,
+    notepad_enabled: bool,
 ) -> Result<(QwenSocket, Value, RealtimeDisplayPublisher), String> {
     let mut display = RealtimeDisplayPublisher::new(&config.model);
     display.audit(
@@ -506,7 +509,7 @@ pub fn connect_qwen(
         AuditMetrics::default(),
     );
     display.publish("connecting", "正在连接助手", "", "", "");
-    match open_qwen(config, &mut display) {
+    match open_qwen(config, &mut display, notepad_enabled) {
         Ok((socket, updated)) => Ok((socket, updated, display)),
         Err(error) => {
             display.finish("failed", "phase=connect");
@@ -519,6 +522,7 @@ pub fn connect_qwen(
 fn open_qwen(
     config: &RealtimeConfig,
     display: &mut RealtimeDisplayPublisher,
+    notepad_enabled: bool,
 ) -> Result<(QwenSocket, Value), String> {
     let mut request = config
         .url
@@ -622,7 +626,7 @@ fn open_qwen(
         Some(&format!("path={}", config.prompt_path)),
         AuditMetrics::default(),
     );
-    let session = session_update(config, &prompt).inspect_err(|error| {
+    let mut session = session_update(config, &prompt).inspect_err(|error| {
         display.audit(
             "failed",
             "session_update_build",
@@ -630,6 +634,9 @@ fn open_qwen(
             AuditMetrics::default(),
         );
     })?;
+    if notepad_enabled && let Some(tools) = session["session"]["tools"].as_array_mut() {
+        tools.push(notepad::schema());
+    }
     socket
         .send(Message::Text(session.to_string().into()))
         .map_err(|e| {
@@ -674,7 +681,7 @@ fn open_qwen(
 mod session;
 pub use session::{
     serve_function_calls, serve_function_calls_with_display,
-    serve_function_calls_with_display_and_media,
+    serve_function_calls_with_display_and_media, serve_session,
 };
 
 fn process_screen_capture(

@@ -1,9 +1,35 @@
 mod support;
 
 #[test]
+fn guarded_draft_still_requires_an_app_and_preserves_literal_argument() {
+    let out = support::IsolatedCommand::new()
+        .command
+        .args([
+            "type",
+            "--require-empty",
+            "--paste",
+            "--verify-value=--text",
+            "@e1",
+            "--",
+            "--text",
+        ])
+        .output()
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "PROTOCOL");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--app")
+    );
+}
+
+#[test]
 fn guarded_input_flags_are_discoverable_and_snapshot_requires_target() {
     for (command, flag) in [
         ("type", "--verify-value"),
+        ("type", "--require-empty"),
         ("press", "--target"),
         ("press", "--snapshot"),
     ] {

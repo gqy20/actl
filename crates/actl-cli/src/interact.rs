@@ -166,11 +166,20 @@ pub(crate) fn type_cmd(
     snapshot: Option<&str>,
     paste: bool,
     verify_value: Option<&str>,
+    require_empty: bool,
 ) -> Result<CommandOutput, CtlError> {
     let app = require_app(app, "type")?;
     let _replay = replay_guard(snapshot, Some(app))?;
     let target = actl_core::parse_target(target_raw)?;
-    let res = actl_uia::type_text(Some(app), &target, text, paste, near, verify_value)?;
+    let res = actl_uia::type_text(
+        Some(app),
+        &target,
+        text,
+        paste,
+        near,
+        verify_value,
+        require_empty,
+    )?;
     Ok(type_output(&target, &res, paste, verify_value.is_some()).into())
 }
 

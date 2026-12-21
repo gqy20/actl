@@ -170,13 +170,16 @@ impl SignalPaths {
         std::fs::rename(tmp, self.realtime_control_file())
     }
 
+    pub fn read_realtime_control(&self, session_id: &str) -> Option<RealtimeControl> {
+        let value: RealtimeControl =
+            serde_json::from_slice(&std::fs::read(self.realtime_control_file()).ok()?).ok()?;
+        (value.version == REALTIME_DISPLAY_SCHEMA_VERSION && value.session_id == session_id)
+            .then_some(value)
+    }
+
     pub fn take_realtime_control(&self, session_id: &str) -> Option<RealtimeControl> {
-        let path = self.realtime_control_file();
-        let value: RealtimeControl = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-        if value.version != REALTIME_DISPLAY_SCHEMA_VERSION || value.session_id != session_id {
-            return None;
-        }
-        let _ = std::fs::remove_file(path);
+        let value = self.read_realtime_control(session_id)?;
+        let _ = std::fs::remove_file(self.realtime_control_file());
         Some(value)
     }
 }
@@ -381,6 +384,10 @@ mod tests {
         paths
             .request_realtime("rt-test", "pause")
             .expect("write control");
+        assert_eq!(
+            paths.read_realtime_control("rt-test").map(|c| c.command),
+            Some("pause".into())
+        );
         assert_eq!(
             paths.take_realtime_control("rt-test").map(|c| c.command),
             Some("pause".into())

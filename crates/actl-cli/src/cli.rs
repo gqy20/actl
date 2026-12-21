@@ -519,11 +519,11 @@ pub(crate) enum Command {
         /// Validate window and ref element identities against this snapshot id
         #[arg(long)]
         snapshot: Option<String>,
-        /// Deliver via clipboard + ctrl+v (the only reliable text channel
-        /// under a Chinese-mode IME; uses the shared clipboard, reported in output)
         #[arg(long)]
         paste: bool,
-        /// Read back the complete value on the same element within 2s; never repeats input
+        /// Require a readable, empty value immediately before typing
+        #[arg(long)]
+        require_empty: bool,
         #[arg(long)]
         verify_value: Option<String>,
     },

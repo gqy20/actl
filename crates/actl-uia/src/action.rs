@@ -183,15 +183,20 @@ pub fn type_text(
     paste: bool,
     near: Option<&str>,
     verify_value: Option<&str>,
+    require_empty: bool,
 ) -> Result<TypeOutcome, CtlError> {
     // 前台快拒绝(2026-10-11):锚窗非后台懒激活慢墙前先核对/激活/让行,
     // 守卫语义同既有 set_focus+settle,只是拒绝点提前到昂贵 locate 之前。
-    crate::foreground_gate::ensure_input_foreground(app)?;
+    if require_empty {
+        crate::foreground_gate::require_input_foreground(app)?;
+    } else {
+        crate::foreground_gate::ensure_input_foreground(app)?;
+    }
     let loc = locate(app, target, near)?;
     // SetFocus/值读回等 COM 调用与 Release 在区内(inner 引用 loc,早退 Err
     // 也经 wrapper 的 into_info 覆盖——析构纪律)。
     let _watchdog = crate::watchdog::enter();
-    let result = type_text_inner(&loc, app, target, text, paste, verify_value);
+    let result = type_text_inner(&loc, app, target, text, paste, verify_value, require_empty);
     let _ = loc.into_info();
     result
 }
@@ -203,6 +208,7 @@ fn type_text_inner(
     text: &str,
     paste: bool,
     verify_value: Option<&str>,
+    require_empty: bool,
 ) -> Result<TypeOutcome, CtlError> {
     let identity = crate::identity::identity(&loc.element);
     let _lock = input::InputLock::acquire(timing().lock_wait_ms)?;
@@ -211,6 +217,15 @@ fn type_text_inner(
         crate::feedback::keyboard(paste, paste),
         crate::feedback::target(&loc.element, &loc.window_title),
     )?;
+    if require_empty {
+        crate::foreground_gate::require_input_foreground(app)?;
+        if !crate::identity::same_instance(&identity, &crate::identity::identity(&loc.element)) {
+            return Err(CtlError::new(
+                ErrorCode::StaleRef,
+                "target changed during action authorization",
+            ));
+        }
+    }
     action.executing();
     loc.element.set_focus().map_err(|_| {
         CtlError::new(
@@ -234,6 +249,12 @@ fn type_text_inner(
     let _focus = crate::identity::FocusGuard::enter(&loc.element)?;
     // 输入占用锁(doc 09 §6.2):多 actl 实例互斥;持锁覆盖整个注入动作段
     let _anchor = crate::feedback::KeyboardAnchor::capture()?;
+    if require_empty && crate::read::read_value(&loc.element)?.as_deref() != Some("") {
+        return Err(CtlError::new(
+            ErrorCode::NotActionable,
+            "typing requires a readable, empty value",
+        ));
+    }
     crate::feedback::check_foreground(&loc.window_title)?;
     crate::feedback::check_keyboard_anchor()?;
     action.executing();

@@ -13,6 +13,7 @@ rules:
   - Use only the tools declared by this prompt.
   - Never invent a selector, ref, window identity, or verification result.
   - After every write, wait for the actl result and verify the requested postcondition.
+  - Use actl_notepad_write only if the session exposes it and the user explicitly asks to write now. Only verified success means the draft was written. Never replay the write.
   - Ask for review when an action is destructive, ambiguous, or not safely reversible.
 tools:
   - snapshot
@@ -23,6 +24,7 @@ tools:
   - click
   - type
   - verify
+  - actl_notepad_write
 safety:
   require_verify_after_write: true
   user_interrupt_priority: true

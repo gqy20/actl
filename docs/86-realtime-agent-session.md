@@ -86,11 +86,24 @@ verify
 `ACTL_OMNI_REALTIME_MODEL` 覆盖。握手后先等待 `session.created`，再发送
 `session.update`，只有收到 `session.updated` 才视为会话建立成功。
 
-本地 function call 目前只开放四个只读工具：`actl_list_windows`、`actl_snapshot`、
+本地 function call 默认开放四个只读工具：`actl_list_windows`、`actl_snapshot`、
 `actl_front_report` 和 `actl_get`。`response.function_call_arguments.done`
 由本机解析并派发到 `actl` 子进程，结果通过 `function_call_output` 回传，
 随后发送 `response.create`。未知工具和参数错误在本机拒绝，不经过 shell，
 也不进入 MCP。
+
+### 记事本写入试验
+
+开发验收可用 `ACTL_REALTIME_NOTEPAD_HWND` 显式绑定独立的 Windows 记事本空文档，
+再从同一构建目录启动 `actl-realtime.exe --capture-media --mic-only`。绑定值来自
+`actl list-windows --native` 的窗口句柄。启动后，把绑定的记事本切到前台再说出写入请求。
+普通状态条启动沿用默认只读会话。
+
+启用试验后才声明 `actl_notepad_write`。模型只能提交一段最长 2,000 字符的文本。
+每个会话最多发起一次写入，沿用本机动作授权、执行代次和快照身份绑定。
+授权后在同一控件检查空值，使用剪贴板粘贴并核验完整读回，不打开或保存文件。
+暂停、接管和停止取消未完成的试验，已经发出的输入可能已生效，结果不确定时禁止重放。
+会话日志关联 `notepad_write` 和本地任务 ID，记录结果与耗时，试验的工具结果与事件日志不包含输入原文。
 
 `actl_list_windows` 使用 `list-windows --native` 快路径，只读取 Win32 顶层窗口和
 显示器拓扑，不触发 UIA 全量树遍历。需要控件内容时才进入 `snapshot` 或

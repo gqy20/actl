@@ -49,6 +49,21 @@ fn foreground_title(windows: &[WindowEntry]) -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn require_input_foreground(app: Option<&str>) -> Result<(), CtlError> {
+    let Some(pattern) = app else {
+        return Ok(());
+    };
+    let windows = crate::native_windows::native_windows()?;
+    if settled(&windows, pattern) {
+        Ok(())
+    } else {
+        Err(handoff::foreground_error(
+            pattern,
+            &foreground_title(&windows),
+        ))
+    }
+}
+
 /// type/press 输入动作的前台快门:锚窗非前台 → 尝试激活 → 仍非前台让行。
 /// app=None(默认聚焦窗语义)直接放行,由既有守卫链负责。
 pub fn ensure_input_foreground(app: Option<&str>) -> Result<(), CtlError> {

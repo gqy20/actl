@@ -1,6 +1,6 @@
 use actl_realtime::{
-    RealtimeConfig, connect_qwen, send_text_with_media,
-    serve_function_calls_with_display_and_media, set_read_timeout, spawn_media,
+    NotepadTrial, RealtimeConfig, connect_qwen, send_text_with_media, serve_session,
+    set_read_timeout, spawn_media,
 };
 use serde_json::json;
 
@@ -38,10 +38,18 @@ fn run() -> Result<serde_json::Value, String> {
     lease
         .try_lock()
         .map_err(|e| format!("Realtime session already running or lock unavailable: {e}"))?;
-    let (mut socket, updated, mut display) = connect_qwen(&config)?;
+    let connect_only = std::env::args().any(|arg| arg == "--connect-only");
+    let notepad = match std::env::var("ACTL_REALTIME_NOTEPAD_HWND") {
+        Ok(hwnd) if !connect_only => Some(NotepadTrial::bind(&hwnd)?),
+        Err(std::env::VarError::NotUnicode(_)) if !connect_only => {
+            return Err("ACTL_REALTIME_NOTEPAD_HWND must be a Unicode window handle".into());
+        }
+        _ => None,
+    };
+    let (mut socket, updated, mut display) = connect_qwen(&config, notepad.is_some())?;
     set_read_timeout(&mut socket, std::time::Duration::from_millis(50))?;
     let base = json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null)});
-    if std::env::args().any(|arg| arg == "--connect-only") {
+    if connect_only {
         display.publish("done", "连接测试完成", "", "", "");
         display.finish("completed", "mode=connect_only");
         return Ok(base);
@@ -64,11 +72,12 @@ fn run() -> Result<serde_json::Value, String> {
         }
         display.mark_request();
     }
-    let handled = match serve_function_calls_with_display_and_media(
+    let handled = match serve_session(
         &mut socket,
         std::env::var("ACTL_BIN").ok().as_deref(),
         Some(&mut display),
         media,
+        notepad,
     ) {
         Ok(handled) => {
             display.finish("completed", &format!("function_calls_handled={handled}"));
