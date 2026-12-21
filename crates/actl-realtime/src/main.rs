@@ -36,6 +36,7 @@ fn run() -> Result<serde_json::Value, String> {
     set_read_timeout(&mut socket, std::time::Duration::from_millis(250))?;
     let base = json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null)});
     if std::env::args().any(|arg| arg == "--connect-only") {
+        display.finish("completed", "mode=connect_only");
         return Ok(base);
     }
     if let Ok(text) = std::env::var("ACTL_REALTIME_TEXT")
@@ -48,12 +49,21 @@ fn run() -> Result<serde_json::Value, String> {
         }
         display.mark_request();
     }
-    let handled = serve_function_calls_with_display_and_media(
+    let handled = match serve_function_calls_with_display_and_media(
         &mut socket,
         std::env::var("ACTL_BIN").ok().as_deref(),
         Some(&mut display),
         media.as_mut(),
-    )?;
+    ) {
+        Ok(handled) => {
+            display.finish("completed", &format!("function_calls_handled={handled}"));
+            handled
+        }
+        Err(error) => {
+            display.finish("failed", &error);
+            return Err(error);
+        }
+    };
     Ok(
         json!({"url":config.url,"model":config.model,"server_event_type":updated.get("type").cloned().unwrap_or(serde_json::Value::Null),"function_calls_handled":handled}),
     )

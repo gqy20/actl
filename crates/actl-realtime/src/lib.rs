@@ -4,9 +4,8 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
-use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use actl_flow::realtime_prompt::RealtimePrompt;
@@ -15,6 +14,10 @@ use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket, client_tls_with_config, stream::MaybeTlsStream};
+
+mod media;
+pub use media::{MediaCapture, spawn_media_capture};
+use media::{MediaDiagnostic, ScreenCaptureResult};
 
 pub const DEFAULT_MODEL: &str = "qwen3.8-omni-flash-realtime";
 pub const DEFAULT_URL: &str =
@@ -203,8 +206,23 @@ impl RealtimeDisplayPublisher {
         self.request_started_ms = Some(actl_core::state::unix_ms());
     }
 
+    pub fn finish(&mut self, status: &str, detail: &str) {
+        self.audit(status, "session", Some(detail), AuditMetrics::default());
+    }
+
     fn control(&self) -> Option<actl_core::realtime::RealtimeControl> {
         self.paths.take_realtime_control(&self.state.session_id)
+    }
+
+    fn audit_media_diagnostics(&mut self, diagnostics: &Receiver<MediaDiagnostic>) {
+        while let Ok(diagnostic) = diagnostics.try_recv() {
+            self.audit(
+                diagnostic.status,
+                diagnostic.kind,
+                Some(&diagnostic.detail),
+                AuditMetrics::default(),
+            );
+        }
     }
 }
 
@@ -228,6 +246,10 @@ fn summarize_actl_result(value: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or("ACTL_FAILED");
     format!("error:{code}")
+}
+
+fn redact_url(value: &str) -> String {
+    value.split('?').next().unwrap_or(value).to_string()
 }
 
 impl RealtimeConfig {
@@ -276,23 +298,6 @@ fn dotenv_value(key: &str) -> Option<String> {
 }
 
 pub type QwenSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
-
-/// Optional real Windows media adapters. They use ffmpeg's DirectShow and GDI
-/// inputs so the realtime runtime stays synchronous and does not add a capture
-/// framework to the core workspace.
-pub struct MediaCapture {
-    audio_rx: Receiver<Vec<u8>>,
-    screen_rx: Receiver<ScreenCaptureResult>,
-    _audio_thread: JoinHandle<()>,
-    _screen_thread: JoinHandle<()>,
-}
-
-struct ScreenCaptureResult {
-    jpeg: Vec<u8>,
-    exit_code: Option<i32>,
-    stderr: String,
-    error: Option<String>,
-}
 
 /// Keeps only changed frames and bounds the visual context attached to the next turn.
 /// The realtime image buffer is committed with audio, so sending every captured frame
@@ -429,145 +434,6 @@ pub fn summarize_usage(records: &[actl_core::realtime::RealtimeAuditRecord]) -> 
         })
 }
 
-pub fn spawn_media_capture() -> Result<MediaCapture, String> {
-    let (audio_tx, audio_rx) = mpsc::channel();
-    let (screen_tx, screen_rx) = mpsc::channel();
-    let audio_thread = thread::Builder::new()
-        .name("actl-realtime-audio".into())
-        .spawn(move || {
-            let device = std::env::var("ACTL_REALTIME_AUDIO_DEVICE")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .or_else(discover_audio_device)
-                .unwrap_or_else(|| "default".to_string());
-            loop {
-                let output = Command::new("ffmpeg")
-                    .args([
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-f",
-                        "dshow",
-                        "-i",
-                        &format!("audio={device}"),
-                        "-t",
-                        "1",
-                        "-ac",
-                        "1",
-                        "-ar",
-                        "16000",
-                        "-f",
-                        "s16le",
-                        "pipe:1",
-                    ])
-                    .stderr(Stdio::null())
-                    .output();
-                let Ok(output) = output else { return };
-                if !output.status.success() {
-                    return;
-                }
-                for chunk in output.stdout.chunks(640) {
-                    if audio_tx.send(chunk.to_vec()).is_err() {
-                        return;
-                    }
-                }
-                if output.stdout.is_empty() {
-                    break;
-                }
-            }
-        })
-        .map_err(|error| format!("audio capture thread failed: {error}"))?;
-    let screen_thread = thread::Builder::new()
-        .name("actl-realtime-screen".into())
-        .spawn(move || {
-            loop {
-                let started = std::time::Instant::now();
-                let output = Command::new("ffmpeg")
-                    .args([
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-f",
-                        "gdigrab",
-                        "-framerate",
-                        "1",
-                        "-i",
-                        "desktop",
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        "scale=1280:-2",
-                        "-f",
-                        "image2pipe",
-                        "-vcodec",
-                        "mjpeg",
-                        "-q:v",
-                        "8",
-                        "pipe:1",
-                    ])
-                    .stderr(Stdio::null())
-                    .output();
-                let result = match output {
-                    Ok(output) => ScreenCaptureResult {
-                        jpeg: output.stdout,
-                        exit_code: output.status.code(),
-                        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                        error: None,
-                    },
-                    Err(error) => ScreenCaptureResult {
-                        jpeg: Vec::new(),
-                        exit_code: None,
-                        stderr: String::new(),
-                        error: Some(error.to_string()),
-                    },
-                };
-                if screen_tx.send(result).is_err() {
-                    break;
-                }
-                let elapsed = started.elapsed();
-                if elapsed < std::time::Duration::from_millis(1000) {
-                    thread::sleep(std::time::Duration::from_millis(1000) - elapsed);
-                }
-            }
-        })
-        .map_err(|error| format!("screen capture thread failed: {error}"))?;
-    Ok(MediaCapture {
-        audio_rx,
-        screen_rx,
-        _audio_thread: audio_thread,
-        _screen_thread: screen_thread,
-    })
-}
-
-fn discover_audio_device() -> Option<String> {
-    let output = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-list_devices",
-            "true",
-            "-f",
-            "dshow",
-            "-i",
-            "dummy",
-        ])
-        .output()
-        .ok()?;
-    parse_audio_device(&String::from_utf8_lossy(&output.stderr))
-}
-
-fn parse_audio_device(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let marker = " (audio)";
-        let end = line.find(marker)?;
-        let prefix = &line[..end];
-        let start = prefix.find('"')?;
-        let quoted = &prefix[start + 1..];
-        let name_end = quoted.find('"')?;
-        let name = &quoted[..name_end];
-        (!name.trim().is_empty()).then(|| name.to_string())
-    })
-}
-
 pub fn set_read_timeout(
     socket: &mut QwenSocket,
     timeout: std::time::Duration,
@@ -594,6 +460,16 @@ pub fn connect_qwen(
     config: &RealtimeConfig,
 ) -> Result<(QwenSocket, Value, RealtimeDisplayPublisher), String> {
     let mut display = RealtimeDisplayPublisher::new(&config.model);
+    display.audit(
+        "started",
+        "session",
+        Some(&format!(
+            "model={};url={}",
+            config.model,
+            redact_url(&config.url)
+        )),
+        AuditMetrics::default(),
+    );
     display.publish("connecting", "正在连接助手", "", "", "");
     let mut request = config
         .url
@@ -622,24 +498,121 @@ pub fn connect_qwen(
         .map_err(|e| format!("realtime DNS lookup failed: {e}"))?
         .find(|address| address.is_ipv4())
         .ok_or_else(|| "realtime DNS lookup returned no IPv4 address".to_string())?;
-    let stream = TcpStream::connect_timeout(&address, std::time::Duration::from_secs(8))
-        .map_err(|e| format!("realtime TCP connect failed: {e}"))?;
+    display.audit(
+        "started",
+        "tcp_connect",
+        Some(&format!("address={address}")),
+        AuditMetrics::default(),
+    );
+    let stream =
+        TcpStream::connect_timeout(&address, std::time::Duration::from_secs(8)).map_err(|e| {
+            let message = format!("realtime TCP connect failed: {e}");
+            display.audit(
+                "failed",
+                "tcp_connect",
+                Some(&message),
+                AuditMetrics::default(),
+            );
+            message
+        })?;
+    display.audit(
+        "ok",
+        "tcp_connect",
+        Some(&format!("address={address}")),
+        AuditMetrics::default(),
+    );
     let (mut socket, _) = client_tls_with_config(request, stream, Some(websocket_config), None)
-        .map_err(|e| format!("realtime websocket handshake failed: {e}"))?;
-    let created = read_json(&mut socket)?;
+        .map_err(|e| {
+            let message = format!("realtime websocket handshake failed: {e}");
+            display.audit(
+                "failed",
+                "websocket_handshake",
+                Some(&message),
+                AuditMetrics::default(),
+            );
+            message
+        })?;
+    display.audit("ok", "websocket_handshake", None, AuditMetrics::default());
+    let created = read_json(&mut socket).inspect_err(|error| {
+        display.audit(
+            "failed",
+            "session_created",
+            Some(error),
+            AuditMetrics::default(),
+        );
+    })?;
     if created.get("type").and_then(Value::as_str) == Some("error") {
-        return Err(format!("realtime server error: {}", created));
+        let message = format!("realtime server error: {}", created);
+        display.audit(
+            "failed",
+            "session_created",
+            Some(&message),
+            AuditMetrics::default(),
+        );
+        return Err(message);
     }
     let prompt = actl_flow::realtime_prompt::load(std::path::Path::new(&config.prompt_path))
-        .map_err(|e| format!("prompt load failed: {e}"))?;
-    let session = session_update(config, &prompt)?;
+        .map_err(|e| {
+            let message = format!("prompt load failed: {e}");
+            display.audit(
+                "failed",
+                "prompt_load",
+                Some(&message),
+                AuditMetrics::default(),
+            );
+            message
+        })?;
+    display.audit(
+        "ok",
+        "prompt_load",
+        Some(&format!("path={}", config.prompt_path)),
+        AuditMetrics::default(),
+    );
+    let session = session_update(config, &prompt).inspect_err(|error| {
+        display.audit(
+            "failed",
+            "session_update_build",
+            Some(error),
+            AuditMetrics::default(),
+        );
+    })?;
     socket
         .send(Message::Text(session.to_string().into()))
-        .map_err(|e| format!("session.update send failed: {e}"))?;
-    let updated = read_json(&mut socket)?;
+        .map_err(|e| {
+            let message = format!("session.update send failed: {e}");
+            display.audit(
+                "failed",
+                "session_update",
+                Some(&message),
+                AuditMetrics::default(),
+            );
+            message
+        })?;
+    display.audit("sent", "session_update", None, AuditMetrics::default());
+    let updated = read_json(&mut socket).inspect_err(|error| {
+        display.audit(
+            "failed",
+            "session_update",
+            Some(error),
+            AuditMetrics::default(),
+        );
+    })?;
     if updated.get("type").and_then(Value::as_str) == Some("error") {
-        return Err(format!("session.update rejected: {}", updated));
+        let message = format!("session.update rejected: {}", updated);
+        display.audit(
+            "failed",
+            "session_update",
+            Some(&message),
+            AuditMetrics::default(),
+        );
+        return Err(message);
     }
+    display.audit(
+        "ok",
+        "session_update",
+        Some("server=session.updated"),
+        AuditMetrics::default(),
+    );
     display.publish("listening", "可以说话或输入新要求", "", "", "");
     Ok((socket, updated, display))
 }
@@ -700,6 +673,9 @@ pub fn serve_function_calls_with_display_and_media<S: Read + Write>(
             }
         }
         if let Some(media) = media.as_deref_mut() {
+            if let Some(display) = display.as_deref_mut() {
+                display.audit_media_diagnostics(&media.diagnostic_rx);
+            }
             while let Ok(pcm) = media.audio_rx.try_recv() {
                 send_audio(socket, &pcm)?;
                 if audio_has_signal(&pcm) {
@@ -1396,8 +1372,14 @@ mod tests {
 [dshow] "Camera" (video)
 [dshow] "麦克风阵列" (audio)
 "#;
-        assert_eq!(parse_audio_device(listing).as_deref(), Some("麦克风阵列"));
-        assert_eq!(parse_audio_device("[dshow] \"Camera\" (video)"), None);
+        assert_eq!(
+            media::parse_audio_device(listing).as_deref(),
+            Some("麦克风阵列")
+        );
+        assert_eq!(
+            media::parse_audio_device("[dshow] \"Camera\" (video)"),
+            None
+        );
     }
 
     #[test]
