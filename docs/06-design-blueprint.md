@@ -943,6 +943,8 @@ stdout `input_effects.keyboard` 如实返回 `injected`。
 
 ### 7.5.1 显示就绪与桌面整理（协议 v3+）
 
+`screenshot --hwnd <HWND> --include-display` 可读取 ACTL 显示窗口的像素。先用 `list-windows --native --hwnd <HWND>` 核对窗口身份。该选项只接受整窗截图，渲染失败会返回错误，窗口继续从通用自动化定位中排除。
+
 stdout envelope 继续为 v1，调用记录继续为 v2；显示租约使用独立 protocol=3。
 `display.json` 字段：protocol、build（包版本）、pid、epoch（启动实例）、state、ts_ms。
 state 为 ready/hidden/capture/closed；仅版本一致、心跳不超过 1500ms、对应显示窗口存活且中心点未被遮挡的 ready 租约

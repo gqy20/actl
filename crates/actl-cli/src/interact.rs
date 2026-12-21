@@ -885,12 +885,18 @@ pub(crate) fn screenshot_cmd(
     sapp: Option<&str>,
     snear: Option<&str>,
     out: Option<&str>,
+    include_display: bool,
 ) -> Result<CommandOutput, CtlError> {
     let ShotDomain {
         rect,
         wrect,
         element,
     } = domain;
+    if include_display && (hwnd.is_none() || wrect.is_some()) {
+        return Err(CtlError::protocol(
+            "--include-display requires a whole-window --hwnd capture",
+        ));
+    }
     let shot = if let Some(r) = rect {
         let parts: Vec<i32> = r
             .split(',')
@@ -936,7 +942,12 @@ pub(crate) fn screenshot_cmd(
         };
         actl_uia::screenshot_window_rect(win, parts[0], parts[1], parts[2], parts[3], out)?
     } else if let Some(h) = hwnd {
-        actl_uia::screenshot_window(actl_uia::WindowRef::Hwnd(actl_uia::parse_hwnd(h)?), out)?
+        let parsed = actl_uia::parse_hwnd(h)?;
+        if include_display {
+            actl_uia::screenshot_display_window(parsed, out)?
+        } else {
+            actl_uia::screenshot_window(actl_uia::WindowRef::Hwnd(parsed), out)?
+        }
     } else if let Some(app) = app {
         actl_uia::screenshot_window(actl_uia::WindowRef::Title(app), out)?
     } else if let Some(t) = element {

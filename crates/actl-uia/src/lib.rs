@@ -92,8 +92,8 @@ pub use window::persist_snapshot_scoped;
 pub mod kbd;
 pub mod mouse;
 pub use capture::{
-    ShotResult, ensure_process_pmv2, screenshot_element, screenshot_rect, screenshot_screen,
-    screenshot_window, screenshot_window_rect,
+    ShotResult, ensure_process_pmv2, screenshot_display_window, screenshot_element,
+    screenshot_rect, screenshot_screen, screenshot_window, screenshot_window_rect,
 };
 pub use collect::{CollectOptions, CollectReport, collect};
 pub use native_windows::{monitors, native_window, native_windows};

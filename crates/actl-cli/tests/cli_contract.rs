@@ -1017,6 +1017,20 @@ fn screenshot_requires_exactly_one_domain() {
 }
 
 #[test]
+fn display_screenshot_requires_an_explicit_display_handle() {
+    let (_, result) = actl(&["screenshot", "--include-display", "--app", "ACTL"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap()["error"]["code"],
+        "PROTOCOL"
+    );
+    let (_, result) = actl(&["screenshot", "--include-display", "--hwnd", "1"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap()["error"]["code"],
+        "NOT_FOUND"
+    );
+}
+
+#[test]
 fn pointer_commands_with_validated_args() {
     // middle-click / triple-click 与 right-click 同族:目标必填
     let (code, _) = actl(&["middle-click"]);

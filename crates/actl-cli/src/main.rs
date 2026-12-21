@@ -519,6 +519,7 @@ pub(crate) fn dispatch(command: &Command) -> Result<CommandOutput, CtlError> {
             sapp,
             snear,
             out,
+            include_display,
         } => screenshot_cmd(
             app.as_deref(),
             hwnd.as_deref(),
@@ -530,6 +531,7 @@ pub(crate) fn dispatch(command: &Command) -> Result<CommandOutput, CtlError> {
             sapp.as_deref(),
             snear.as_deref(),
             out.as_deref(),
+            *include_display,
         ),
         Command::Paste { app } => paste_cmd(app),
         Command::Snapshot {

@@ -197,6 +197,13 @@ fn release_dc_safe(hdc: windows::Win32::Graphics::Gdi::HDC) -> i32 {
 pub(crate) unsafe fn blt_window(
     hwnd: windows::Win32::Foundation::HWND,
 ) -> Result<(Vec<u8>, i32, i32), CtlError> {
+    blt_window_inner(hwnd, true)
+}
+
+unsafe fn blt_window_inner(
+    hwnd: windows::Win32::Foundation::HWND,
+    allow_region_fallback: bool,
+) -> Result<(Vec<u8>, i32, i32), CtlError> {
     // 像素族共享热路径(screenshot/find-image/image-regions 全走此):PrintWindow
     // 在自绘/DWM 应用上耗时方差大,入 breakdown(slow_phase_notice >2s 自动冒头)
     let _t = actl_core::trace::scope("capture.blt");
@@ -278,6 +285,12 @@ pub(crate) unsafe fn blt_window(
     if !printed {
         let _ = DeleteObject(HGDIOBJ(dib.0));
         let _ = DeleteDC(mem);
+        if !allow_region_fallback {
+            return Err(CtlError::new(
+                ErrorCode::NotActionable,
+                "display window did not render for capture",
+            ));
+        }
         // 降级:窗口矩形的屏幕捕获(遮挡者会入镜,如实行为)
         return blt_region(full.left, full.top, fw, fh);
     }
@@ -455,6 +468,22 @@ pub fn screenshot_window(r: WindowRef<'_>, out: Option<&str>) -> Result<ShotResu
     let hwnd = crate::window::hwnd_of(&win)
         .ok_or_else(|| CtlError::new(ErrorCode::NotActionable, "window has no native handle"))?;
     let (px, w, h) = unsafe { blt_window(hwnd)? };
+    finish(px, w, h, None, out)
+}
+
+/// Explicit read-only capture for an ACTL display window. The caller must pass
+/// a native HWND and opt in at the CLI boundary. This path never returns an
+/// automation target and never enables input actions.
+pub fn screenshot_display_window(hwnd: isize, out: Option<&str>) -> Result<ShotResult, CtlError> {
+    let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut _);
+    if !crate::display_support::is_display_window(hwnd) {
+        return Err(CtlError::new(
+            ErrorCode::NotFound,
+            "HWND is not an actl display window",
+        ));
+    }
+    let _dpi = Pmv2Guard::enter();
+    let (px, w, h) = unsafe { blt_window_inner(hwnd, false)? };
     finish(px, w, h, None, out)
 }
 

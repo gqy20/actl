@@ -6,6 +6,8 @@
 
 ### Added
 
+- `screenshot --hwnd <HWND> --include-display` 支持显式截取 ACTL 显示窗口，用于本地视觉验收。
+
 - **Realtime Agent Session**：接入 Qwen Realtime WebSocket、本地 actl 只读 function calling、YAML 提示词、会话控制、实时音频与屏幕采集，以及脱敏事件审计。实时链路独立于 `decide` 和 MCP，设计见 [docs/86-realtime-agent-session.md](docs/86-realtime-agent-session.md)。
 - **Realtime 连接稳定性**：改用 rustls、优先 IPv4 并限制 TCP 连接等待，修复部分 Windows 网络环境下 DashScope WebSocket 停在 connecting 的问题。
 - **Realtime 审计链路**：补齐会话结束、DNS/TCP、WebSocket 握手、提示词加载、session.update、音频采集和屏幕采集事件，并为采集失败记录退出码、stderr 与错误原因；媒体实现拆到独立模块，便于后续按事件追溯。

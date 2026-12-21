@@ -226,6 +226,7 @@ target window top-left, same anchor as xyw: clicks; requires --app/--hwnd) —
 crop a template from a full-window screenshot's pixel coordinates directly:
 screenshot --app W → find-image --wrect-cropped template → click xyw: — zero
 scaling math on scaled displays.
+For ACTL display diagnostics, use actl screenshot --hwnd 123 --include-display. This requires an explicit HWND and captures only the window render.
 Errors: PROTOCOL bad args | NOT_FOUND no window | NOT_ACTIONABLE minimized/oversize/empty bounds"
         }
         "paste" => {

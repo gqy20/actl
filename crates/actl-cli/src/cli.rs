@@ -550,10 +550,8 @@ pub(crate) enum Command {
     },
     /// Capture pixels as a PNG file (explicit fallback when UIA is blind)
     Screenshot {
-        /// Capture this window (title substring, or --hwnd; PrintWindow-based)
         #[arg(long, conflicts_with_all = ["shwnd", "srect", "selement"])]
         app: Option<String>,
-        /// Capture the window at this native handle (decimal or 0x-hex)
         #[arg(long, id = "shwnd", value_name = "HWND", conflicts_with_all = ["app", "srect", "selement"])]
         hwnd: Option<String>,
         /// Capture a screen region: <x>,<y>,<w>,<h> physical pixels
@@ -574,6 +572,9 @@ pub(crate) enum Command {
         /// Output PNG path (default: %LOCALAPPDATA%\actl\shots, keep-20)
         #[arg(long)]
         out: Option<String>,
+        /// Read ACTL display pixels by explicit HWND
+        #[arg(long, requires = "shwnd", conflicts_with = "swrect")]
+        include_display: bool,
     },
     /// Paste (ctrl+v) into the current focus/selection of the target window
     Paste {
