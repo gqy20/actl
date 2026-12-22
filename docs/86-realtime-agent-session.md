@@ -226,6 +226,37 @@ JPEG 屏幕帧，限制原始帧不超过 190 KiB。`input_audio_buffer.commit` 
 - 独立程序 `actl-realtime.exe --text-stdin` 从标准输入读 UTF-8 文本，每行一条，沿同一个会话提交给真实 Qwen。停止短句走本地取消。发送端可在观察到响应完成或工具事件后再发下一行。EOF 后等待在途响应和工具收尾，整轮最多 90 秒。这个入口关闭媒体并仅注册只读桌面工具，适合测文本到模型再到 ACTL 观察。
 - 真实 Windows 点击用 [设置应用导航工作流](../skills/actl/workflows/settings-apps-navigation.yml) 验证。用实际 HWND 和起始页、目标页的独有控件绑定，用现有 ACTL 授权运行。冷启动先独立记录启动到窗口就绪，再执行同一个导航步骤，避免把窗口加载耗时计入点击。
 
+### WebRTC 传输对比
+
+开发入口使用独立 Chromium profile，把同一段语音和同一张合成屏幕送入两条线路。WebSocket 以 16 kHz PCM 小块和每轮最后一张 JPEG 提交，WebRTC 以音频轨和每秒两帧的 640×480 视频轨发送。两路使用同一个模型、文字输出和 `representation_compact=normal`。测试通过返回的 `ACTL BLUE` 核对模型确实看到了画面。合成屏幕无需访问桌面，测试入口也无需启动显示端。
+
+```powershell
+node prototypes/realtime-webrtc/bench.mjs loopback path/to/speech.wav target/realtime-webrtc/loopback.json
+node prototypes/realtime-webrtc/bench.mjs cloud path/to/speech.wav target/realtime-webrtc/cloud.json
+```
+
+使用 Node 24、FFmpeg 和 Chrome 或 Edge。自定义浏览器路径通过 `ACTL_BENCH_CHROMIUM` 指定。云端模式读取 `ACTL_OMNI_API_KEY` 和 `ACTL_OMNI_REALTIME_WEBRTC_HOST`，可选用 `ACTL_OMNI_REALTIME_WEBRTC_API_KEY` 覆盖 WebRTC 凭证。WebRTC Host 使用百炼业务空间域名，WebSocket 可用 `ACTL_OMNI_REALTIME_WS_URL` 指定同区域、同模型地址。长效密钥由 Node 进程处理，浏览器只交换 SDP 和实验数据。
+
+报告记录连接就绪、音频结束、首段文字和响应完成时间。WebRTC 额外记录服务端 VAD 事件与每轮响应状态。可用 `ACTL_BENCH_RTC_SILENCE_MS` 比较不同的静音阈值，默认 800 毫秒。首段文字相对音频结束的耗时允许为负，代表服务端在回放结束前已结束语音分段。建议使用一段单句、首尾几乎无静音的语音来比较整轮延迟。
+
+WebSocket 流量按计入文本帧头和客户端掩码的 UTF-8 字节计算。WebRTC 分别记录 RTP 媒体、浏览器传输统计和 SDP 字节。两边的计数口径均未覆盖完整的网卡开销。每语音分钟流量是本轮字节数除以语音时长的归一值，短会话中的固定开销也会被折算。费用以服务端返回的输入和输出 Token 与对应地区公开单价估算。回环模式只量本地媒体传输，模型用量留空。
+
+使用 [百炼 WebRTC 接入](https://help.aliyun.com/zh/model-studio/omni-realtime-webrtc-access) 和 [模型价格](https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash-realtime) 核对协议和估价。ACTL 状态条继续使用生产 WebSocket 会话。切换入口前还需验证服务端 VAD 下的连续输入、打断、静音和工具执行。
+
+北京区真会话使用 2.04 秒单句语音，对默认 800 毫秒和 400 毫秒 VAD 分别跑三轮。两种协议均正确读出单标签画面，原始报告位于本地 `target/realtime-webrtc/vad-*.json`。
+
+| 指标 | WebSocket | WebRTC |
+| --- | ---: | ---: |
+| 音频结束到首字中位数 | 344 ms | 1509 ms（800 ms VAD）／1074 ms（400 ms VAD） |
+| 每轮上行／下行中位数 | 101.3／7.2 kB | 23.5／12.8 kB，另有约 9.2 kB SDP 正文 |
+| 每语音分钟上行／下行 | 2.98／0.21 MB | 0.69／0.38 MB，未计 SDP |
+| 视频输入 Token | 75 | 150 |
+| 每轮模型估价 | ¥0.0003165 | ¥0.0004320 |
+
+早期画面有两个文字区域，WebRTC 三轮中有两轮读了页眉。改用单标签画面后两路各六轮均通过。单标签结果用于验证画面可达，复杂桌面的目标识别准确率仍需实测。
+
+`ACTL_BENCH_SCENARIO=scroll-transient` 让标签随滚动进入视区，最后一帧已看不到它。北京区真实会话三轮中，WebRTC 均读出标签，单张末帧的 WebSocket 均返回 `NONE`。音频结束后 WebRTC 首字中位数为 1,055 毫秒，末帧 WebSocket 为 367 毫秒。原始数据在本地 `target/realtime-webrtc/scroll-*.json`。这个场景验证短暂画面的识别，桌面滚停和跨屏落点通过各自的执行器核验。
+
 `realtime-events.jsonl` 通过 `text_id` 关联输入和首个响应。该响应的工具入队记录 `text_to_tool_call_ms`，工具收尾记录 `dispatch_to_settled_ms` 和观察、送达、核验、取消等结果。跨响应沿 `continuation_of` 追溯，通过实际页面核验判断场景是否成功。文本正文不写入审计。
 `ACTL_TRACE=1` 或 `ACTL_TRACE_FILE` 仍可输出事件调试打点。
 
