@@ -136,7 +136,7 @@ fn run_session<S: Read + Write>(
             .and_then(|value| value.parse().ok())
             .unwrap_or(900),
     );
-    let mut visual_context = RollingVisualContext::new(
+    let mut visual_context = RollingVisualContext::<desktop_context::Frame>::new(
         env::var("ACTL_REALTIME_CONTEXT_FRAMES")
             .ok()
             .and_then(|value| value.parse().ok())
@@ -174,6 +174,7 @@ fn run_session<S: Read + Write>(
                     post_action_since = None;
                     post_action_frame = None;
                     last_shared_frame = None;
+                    display.desktop_frame = None;
                     if let Some(window_session) = &window_session {
                         window_session.invalidate_observation();
                     }
@@ -191,6 +192,7 @@ fn run_session<S: Read + Write>(
                 "continue" if paused => {
                     paused = false;
                     needs_response = false;
+                    display.desktop_frame = None;
                     display.publish("listening", "等待指令", "", "", "");
                 }
                 "mic_on" | "mic_off" if let Some(media) = media.as_mut() => {
@@ -213,6 +215,8 @@ fn run_session<S: Read + Write>(
                     let next = control.command == "screen_on";
                     if next != screen_enabled {
                         last_shared_frame = None;
+                        display.desktop_frame = None;
+                        display.desktop_shape = None;
                         if let Some(window_session) = &window_session {
                             window_session.invalidate_observation();
                         }
@@ -302,8 +306,12 @@ fn run_session<S: Read + Write>(
             && write.tool == interaction::INTERACT
             && write.ready()
             && !write.cancelled()
+            && post_action_since.is_none()
         {
-            post_action_since.get_or_insert_with(std::time::Instant::now);
+            post_action_since = Some(std::time::Instant::now());
+            if let Some(media) = media.as_ref() {
+                media.request_screen_frame();
+            }
         }
         if let Some(display) = display.as_deref_mut()
             && ((caption_dirty && last_caption.elapsed().as_millis() >= 100)
@@ -327,6 +335,40 @@ fn run_session<S: Read + Write>(
                         None,
                         AuditMetrics::default(),
                     );
+                }
+            }
+            while let Ok(result) = media.screen_rx.try_recv() {
+                *observed_screen_frames += 1;
+                if post_action_frame.is_none()
+                    && post_action_since.is_some_and(|since| result.started >= since)
+                    && result.exit_code == Some(0)
+                    && validate_screen_frame(&result.jpeg).is_ok()
+                {
+                    post_action_frame = Some(result.into_frame());
+                    continue;
+                }
+                if let Some(frame) = process_screen_capture(
+                    result,
+                    &mut screen_gate,
+                    display.as_deref_mut(),
+                    visual_context.latest_mut(),
+                ) {
+                    *accepted_screen_frames += 1;
+                    if let Some(display) = display.as_deref_mut().filter(|d| d.audit.verbose) {
+                        let detail = format!(
+                            "bytes={};accepted={};queued={}",
+                            frame.jpeg.len(),
+                            accepted_screen_frames,
+                            visual_context.len()
+                        );
+                        display.audit(
+                            "queued",
+                            "screen_frame",
+                            Some(&detail),
+                            AuditMetrics::default(),
+                        );
+                    }
+                    visual_context.push(frame);
                 }
             }
             for chunk in std::iter::from_fn(|| media.audio_rx.pop()).take(64) {
@@ -365,16 +407,15 @@ fn run_session<S: Read + Write>(
                     if let Some(display) = display.as_deref_mut() {
                         display.audit("stopped", "audio_vad", None, AuditMetrics::default());
                     }
-                    for jpeg in visual_context.drain_for_turn() {
-                        send_screen_frame(socket, &jpeg)?;
-                        last_shared_frame = Some(std::time::Instant::now());
+                    for frame in visual_context.drain_for_turn() {
+                        let bytes = frame.jpeg.len();
+                        last_shared_frame = Some(frame.started);
+                        send_captured_frame(socket, frame, display.as_deref_mut())?;
                         *submitted_screen_frames += 1;
                         if let Some(display) = display.as_deref_mut() {
                             let detail = format!(
                                 "bytes={};submitted={};accepted={}",
-                                jpeg.len(),
-                                submitted_screen_frames,
-                                accepted_screen_frames
+                                bytes, submitted_screen_frames, accepted_screen_frames
                             );
                             display.audit(
                                 "submitted",
@@ -395,37 +436,6 @@ fn run_session<S: Read + Write>(
                             true,
                         );
                     }
-                }
-            }
-            while let Ok(result) = media.screen_rx.try_recv() {
-                *observed_screen_frames += 1;
-                if post_action_frame.is_none()
-                    && post_action_since.is_some_and(|since| result.started >= since)
-                    && result.exit_code == Some(0)
-                    && validate_screen_frame(&result.jpeg).is_ok()
-                {
-                    post_action_frame = Some(result.jpeg);
-                    continue;
-                }
-                if let Some(jpeg) =
-                    process_screen_capture(result, &mut screen_gate, display.as_deref_mut())
-                {
-                    *accepted_screen_frames += 1;
-                    if let Some(display) = display.as_deref_mut().filter(|d| d.audit.verbose) {
-                        let detail = format!(
-                            "bytes={};accepted={};queued={}",
-                            jpeg.len(),
-                            accepted_screen_frames,
-                            visual_context.len()
-                        );
-                        display.audit(
-                            "queued",
-                            "screen_frame",
-                            Some(&detail),
-                            AuditMetrics::default(),
-                        );
-                    }
-                    visual_context.push(jpeg);
                 }
             }
         }
@@ -516,13 +526,31 @@ fn run_session<S: Read + Write>(
         if pending_write.is_none()
             && let Some(since) = post_action_since
         {
-            if paused || !screen_enabled || segment.active() {
+            if paused || !screen_enabled {
                 post_action_frame = None;
                 post_action_since = None;
-            } else if let Some(jpeg) = post_action_frame.take() {
+            } else if segment.active() {
+                if let Some(frame) = post_action_frame.take() {
+                    visual_context.push(frame);
+                    post_action_since = None;
+                    if let Some(display) = display.as_deref_mut() {
+                        display.audit(
+                            "queued_for_voice",
+                            "screen_frame",
+                            Some("reason=post_action"),
+                            AuditMetrics::default(),
+                        );
+                    }
+                } else if since.elapsed() >= POST_ACTION_FRAME_WAIT {
+                    post_action_since = None;
+                }
+                // Submit the tool result now, then let the current voice turn trigger generation.
+                needs_response = false;
+            } else if let Some(frame) = post_action_frame.take() {
                 if let Some(display) = display.as_deref_mut() {
                     send_audio(socket, &[0; 640])?;
-                    send_screen_frame(socket, &jpeg)?;
+                    last_shared_frame = Some(frame.started);
+                    send_captured_frame(socket, frame, Some(display))?;
                     let commit_id = commit_input(socket)?;
                     *submitted_screen_frames += 1;
                     display.commit_audit(
@@ -531,7 +559,6 @@ fn run_session<S: Read + Write>(
                         json!({"synthetic_audio_chunks":1,"frame_wait_ms":audit::ms(since)}),
                         false,
                     );
-                    last_shared_frame = Some(std::time::Instant::now());
                     display.audit(
                         "submitted",
                         "screen_frame",
@@ -561,7 +588,10 @@ fn run_session<S: Read + Write>(
             && pending_write.is_none()
             && post_action_since.is_none()
         {
-            send_control(socket, "response.create")?;
+            let event = display
+                .as_deref_mut()
+                .map_or_else(response_create_event, desktop_context::response_event);
+            send_event(socket, event)?;
             needs_response = false;
             response_active = true;
             if let Some(display) = display.as_deref_mut() {
@@ -906,6 +936,7 @@ fn stop_from_input<S: Read + Write>(
     pending: Option<&notepad::PendingWrite>,
     cancel_response: bool,
 ) -> Result<bool, String> {
+    display.desktop_frame = None;
     if let Some(scope) = window_session {
         scope.invalidate_observation();
     }
@@ -940,6 +971,10 @@ fn requires_fresh_input(result: &Value) -> bool {
                     | "VISUAL_DECISION_UNAVAILABLE"
                     | "VISUAL_DECISION_ALREADY_USED"
                     | "VISUAL_CANDIDATES_AMBIGUOUS"
+                    | "SCROLL_TARGET_AMBIGUOUS"
+                    | "SCROLL_TARGET_NOT_REACHED"
+                    | "SCROLL_TIME_LIMIT"
+                    | "STALE_OBSERVATION"
             )
         )
     })
@@ -951,7 +986,10 @@ fn send_control<S: Read + Write>(socket: &mut WebSocket<S>, kind: &str) -> Resul
         .map_err(|error| format!("realtime {kind} send failed: {error}"))
 }
 
-fn send_event<S: Read + Write>(socket: &mut WebSocket<S>, event: Value) -> Result<(), String> {
+pub(super) fn send_event<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    event: Value,
+) -> Result<(), String> {
     socket
         .send(Message::Text(event.to_string().into()))
         .map_err(|e| format!("realtime function-call response failed: {e}"))
@@ -968,21 +1006,29 @@ mod tests {
 
     #[test]
     fn tool_result_is_sent_before_waiting_for_post_action_screen() {
-        for verified in [false, true] {
+        for (verified, speaking) in [(false, false), (true, false), (false, true)] {
             let root = env::temp_dir().join(actl_core::new_snapshot_id());
             let paths = actl_core::state::SignalPaths::at(&root);
             let mut display = RealtimeDisplayPublisher::new("fixture");
             display.paths = paths.clone();
+            display.base_instructions = "fixture base instructions".into();
             let id = display.session_id().to_owned();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
-            let (media, screen) = media::test_screen_capture();
+            let (media, screen, audio) = media::test_screen_capture();
             let server = std::thread::spawn(move || {
                 let (stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();
                 let mut socket = tungstenite::accept(stream).unwrap();
+                if speaking {
+                    audio.send([0xe8, 0x03].repeat(320)).unwrap();
+                    assert_eq!(
+                        read_json(&mut socket).unwrap()["type"],
+                        "input_audio_buffer.append"
+                    );
+                }
                 send_event(
                     &mut socket,
                     json!({"type":"response.created","response":{"id":"fixture"}}),
@@ -997,25 +1043,70 @@ mod tests {
                 send_event(&mut socket, json!({"type":"response.done","response":{"id":"fixture","status":"completed"}})).unwrap();
                 let output = read_json(&mut socket).unwrap();
                 assert_eq!(output["item"]["call_id"], "configured-action");
+                let mut image_id = None;
                 if !verified {
+                    let started = std::time::Instant::now();
                     screen
                         .send(ScreenCaptureResult {
-                            started: std::time::Instant::now(),
+                            started,
+                            capture_started_ms: actl_core::state::unix_ms(),
                             jpeg: vec![0xff, 0xd8, 0xff, 0xd9],
+                            desktop: desktop_context::observe(&json!({
+                                "windows":[{"foreground":true,"hwnd":42,"pid":7,"rect":[0,0,80,60],"title":"private"}],
+                                "monitors":[{"rect":[0,0,1920,1080],"primary":true}]
+                            }), started),
                             exit_code: Some(0),
                             stderr: String::new(),
                             error: None,
                         })
                         .unwrap();
-                    for kind in [
-                        "input_audio_buffer.append",
-                        "input_image_buffer.append",
-                        "input_audio_buffer.commit",
-                    ] {
-                        assert_eq!(read_json(&mut socket).unwrap()["type"], kind);
+                    if speaking {
+                        socket
+                            .get_mut()
+                            .set_read_timeout(Some(Duration::from_millis(200)))
+                            .unwrap();
+                        assert!(
+                            read_json(&mut socket).is_err(),
+                            "must wait for the ongoing voice turn"
+                        );
+                        socket
+                            .get_mut()
+                            .set_read_timeout(Some(Duration::from_secs(3)))
+                            .unwrap();
+                        for _ in 0..25 {
+                            audio.send(vec![0; 640]).unwrap();
+                            assert_eq!(
+                                read_json(&mut socket).unwrap()["type"],
+                                "input_audio_buffer.append"
+                            );
+                        }
+                    } else {
+                        assert_eq!(
+                            read_json(&mut socket).unwrap()["type"],
+                            "input_audio_buffer.append"
+                        );
+                    }
+                    for kind in ["input_image_buffer.append", "input_audio_buffer.commit"] {
+                        let event = read_json(&mut socket).unwrap();
+                        assert_eq!(event["type"], kind);
+                        if kind == "input_image_buffer.append" {
+                            image_id = event["event_id"].as_str().map(str::to_owned);
+                        }
                     }
                 }
-                assert_eq!(read_json(&mut socket).unwrap()["type"], "response.create");
+                let response = read_json(&mut socket).unwrap();
+                assert_eq!(response["type"], "response.create");
+                if let Some(image_id) = image_id {
+                    let instructions = response["response"]["instructions"].as_str().unwrap();
+                    assert!(instructions.starts_with("fixture base instructions"));
+                    assert!(!instructions.contains("private"));
+                    let context: Value =
+                        serde_json::from_str(instructions.rsplit_once('\n').unwrap().1).unwrap();
+                    assert_eq!(context["frame_id"], image_id);
+                    assert_eq!(context["foreground"]["hwnd"], 42);
+                } else {
+                    assert!(response.get("response").is_none());
+                }
                 paths.request_realtime(&id, "stop").unwrap();
                 let _ = read_json(&mut socket);
             });

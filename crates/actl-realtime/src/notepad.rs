@@ -473,7 +473,8 @@ impl PendingWrite {
             steps.iter().map(|step| json!({
                 "kind":audit::identifier(step["kind"].as_str()), "ok":step["ok"].as_bool(), "verified":step["verified"].as_bool(),
                 "code":audit::identifier(step["code"].as_str()), "status":audit::identifier(step["status"].as_str()),
-                "elapsed_ms":step["latency_ms"].as_u64(), "verification_ms":step["verification_ms"].as_u64()
+                "elapsed_ms":step["latency_ms"].as_u64(), "verification_ms":step["verification_ms"].as_u64(),
+                "ticks_delivered":step["ticks_delivered"].as_u64(), "visibility_checks":step.get("visibility_checks")
             })).collect::<Vec<_>>()
         });
         let links = self.links.clone();

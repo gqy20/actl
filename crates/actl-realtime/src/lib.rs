@@ -17,6 +17,7 @@ use tungstenite::{Message, WebSocket, client_tls_with_config, stream::MaybeTlsSt
 
 mod audio;
 mod audit;
+mod desktop_context;
 mod intake;
 mod interaction;
 mod media;
@@ -45,6 +46,9 @@ pub struct RealtimeDisplayPublisher {
     state: actl_core::realtime::RealtimeDisplayState,
     started_ms: u64,
     audit: audit::Audit,
+    base_instructions: String,
+    desktop_frame: Option<desktop_context::BoundContext>,
+    desktop_shape: Option<desktop_context::DesktopContext>,
 }
 
 use audit::AuditMetrics;
@@ -80,6 +84,9 @@ impl RealtimeDisplayPublisher {
             },
             started_ms,
             audit: audit::Audit::default(),
+            base_instructions: String::new(),
+            desktop_frame: None,
+            desktop_shape: None,
         }
     }
 
@@ -261,12 +268,12 @@ pub type QwenSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 /// The realtime image buffer is committed with audio, so sending every captured frame
 /// would make one user turn contain the whole capture backlog.
 #[derive(Debug, Clone)]
-pub struct RollingVisualContext {
-    frames: VecDeque<Vec<u8>>,
+pub struct RollingVisualContext<T = Vec<u8>> {
+    frames: VecDeque<T>,
     max_frames: usize,
 }
 
-impl RollingVisualContext {
+impl<T> RollingVisualContext<T> {
     pub fn new(max_frames: usize) -> Self {
         Self {
             frames: VecDeque::new(),
@@ -274,14 +281,14 @@ impl RollingVisualContext {
         }
     }
 
-    pub fn push(&mut self, frame: Vec<u8>) {
+    pub fn push(&mut self, frame: T) {
         self.frames.push_back(frame);
         while self.frames.len() > self.max_frames {
             self.frames.pop_front();
         }
     }
 
-    pub fn drain_for_turn(&mut self) -> impl Iterator<Item = Vec<u8>> + '_ {
+    pub fn drain_for_turn(&mut self) -> impl Iterator<Item = T> + '_ {
         self.frames.drain(..)
     }
 
@@ -291,6 +298,10 @@ impl RollingVisualContext {
 
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
+    }
+
+    fn latest_mut(&mut self) -> Option<&mut T> {
+        self.frames.back_mut()
     }
 }
 
@@ -311,9 +322,14 @@ impl ScreenFrameGate {
     }
 
     pub fn accept(&mut self, frame: &[u8], now_ms: u64) -> bool {
+        self.accept_context(frame, now_ms, false)
+    }
+
+    fn accept_context(&mut self, frame: &[u8], now_ms: u64, context_changed: bool) -> bool {
         let fingerprint = frame_fingerprint(frame);
-        if self.last_fingerprint == Some(fingerprint)
-            || now_ms.saturating_sub(self.last_sent_ms) < self.min_interval_ms
+        if !context_changed
+            && (self.last_fingerprint == Some(fingerprint)
+                || now_ms.saturating_sub(self.last_sent_ms) < self.min_interval_ms)
         {
             return false;
         }
@@ -552,6 +568,12 @@ fn open_qwen(
             AuditMetrics::default(),
         );
     })?;
+    if config.model == DEFAULT_MODEL {
+        display.base_instructions = session["session"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+    }
     if notepad_enabled && let Some(tools) = session["session"]["tools"].as_array_mut() {
         tools.push(notepad::schema());
     }
@@ -600,18 +622,39 @@ fn process_screen_capture(
     result: ScreenCaptureResult,
     gate: &mut ScreenFrameGate,
     display: Option<&mut RealtimeDisplayPublisher>,
-) -> Option<Vec<u8>> {
+    pending: Option<&mut desktop_context::Frame>,
+) -> Option<desktop_context::Frame> {
     let valid_jpeg = validate_screen_frame(&result.jpeg).is_ok();
-    if let Some(display) = display.filter(|d| !valid_jpeg || d.audit.verbose) {
+    let mut display = display;
+    if let Some(display) = display
+        .as_deref_mut()
+        .filter(|d| !valid_jpeg || d.audit.verbose)
+    {
         display.record("screen_capture", if valid_jpeg { "captured" } else { "rejected" },
             Value::Null, json!({"bytes":result.jpeg.len(), "exit_code":result.exit_code,
                 "gdi_access_denied":result.stderr.contains("error 5"),"capture_error":result.error.is_some(),
                 "capture_ms":audit::ms(result.started)}), None, AuditMetrics::default());
     }
-    if !valid_jpeg || !gate.accept(&result.jpeg, actl_core::state::unix_ms()) {
+    let shape = result.desktop.as_ref().map(|observed| &observed.context);
+    let context_changed = shape.is_some_and(|shape| {
+        display.as_ref().is_some_and(|display| {
+            !display.base_instructions.is_empty() && display.desktop_shape.as_ref() != Some(shape)
+        })
+    });
+    if !valid_jpeg {
         return None;
     }
-    Some(result.jpeg)
+    if !gate.accept_context(&result.jpeg, actl_core::state::unix_ms(), context_changed) {
+        // Refresh the sample and timestamps of an unsent identical image together.
+        if let Some(pending) = pending.filter(|frame| frame.jpeg == result.jpeg) {
+            *pending = result.into_frame();
+        }
+        return None;
+    }
+    if let Some(display) = display {
+        display.desktop_shape = shape.cloned();
+    }
+    Some(result.into_frame())
 }
 
 fn audio_has_signal(pcm: &[u8]) -> bool {
@@ -717,7 +760,9 @@ pub fn send_text_with_media<S: Read + Write>(
         }
         match media.screen_rx.recv_timeout(remaining) {
             Ok(result) => {
-                if let Some(jpeg) = process_screen_capture(result, &mut gate, Some(&mut *display)) {
+                if let Some(frame) =
+                    process_screen_capture(result, &mut gate, Some(&mut *display), None)
+                {
                     send_audio(socket, &[0; 640])?;
                     display.audit(
                         "primed",
@@ -725,24 +770,26 @@ pub fn send_text_with_media<S: Read + Write>(
                         Some("bytes=640;reason=image_protocol"),
                         AuditMetrics::default(),
                     );
-                    send_screen_frame(socket, &jpeg)?;
+                    let bytes = frame.jpeg.len();
+                    send_captured_frame(socket, frame, Some(display))?;
                     image_submitted = true;
                     display.audit(
                         "submitted",
                         "screen_frame",
-                        Some(&format!("bytes={};reason=text_input", jpeg.len())),
+                        Some(&format!("bytes={bytes};reason=text_input")),
                         AuditMetrics::default(),
                     );
                     while let Ok(result) = media.screen_rx.try_recv() {
-                        if let Some(jpeg) =
-                            process_screen_capture(result, &mut gate, Some(&mut *display))
+                        if let Some(frame) =
+                            process_screen_capture(result, &mut gate, Some(&mut *display), None)
                         {
-                            send_screen_frame(socket, &jpeg)?;
+                            let bytes = frame.jpeg.len();
+                            send_captured_frame(socket, frame, Some(display))?;
                             image_submitted = true;
                             display.audit(
                                 "submitted",
                                 "screen_frame",
-                                Some(&format!("bytes={};reason=text_input", jpeg.len())),
+                                Some(&format!("bytes={bytes};reason=text_input")),
                                 AuditMetrics::default(),
                             );
                         }
@@ -769,7 +816,26 @@ pub fn send_text_with_media<S: Read + Write>(
             AuditMetrics::default(),
         );
     }
-    send_text(socket, text)
+    if text.trim().is_empty() {
+        return Err("text input must not be empty".to_string());
+    }
+    let [input, _] = text_input_events(text);
+    session::send_event(socket, input)?;
+    session::send_event(socket, desktop_context::response_event(display))
+}
+
+fn send_captured_frame<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    frame: desktop_context::Frame,
+    display: Option<&mut RealtimeDisplayPublisher>,
+) -> Result<(), String> {
+    let event = image_append_event(&frame.jpeg)?;
+    let frame_id = event["event_id"].as_str().unwrap_or_default().to_owned();
+    session::send_event(socket, event)?;
+    if let Some(display) = display {
+        display.desktop_frame = frame.bind(frame_id);
+    }
+    Ok(())
 }
 
 pub fn send_audio<S: Read + Write>(socket: &mut WebSocket<S>, pcm: &[u8]) -> Result<(), String> {

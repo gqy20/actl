@@ -1,4 +1,4 @@
-use crate::audio;
+use crate::{audio, desktop_context};
 use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -17,10 +17,23 @@ pub(crate) struct MediaDiagnostic {
 
 pub(crate) struct ScreenCaptureResult {
     pub(crate) started: std::time::Instant,
+    pub(crate) capture_started_ms: u64,
     pub(crate) jpeg: Vec<u8>,
+    pub(crate) desktop: Option<desktop_context::Observation>,
     pub(crate) exit_code: Option<i32>,
     pub(crate) stderr: String,
     pub(crate) error: Option<String>,
+}
+
+impl ScreenCaptureResult {
+    pub(crate) fn into_frame(self) -> desktop_context::Frame {
+        desktop_context::Frame {
+            jpeg: self.jpeg,
+            started: self.started,
+            capture_started_ms: self.capture_started_ms,
+            desktop: self.desktop,
+        }
+    }
 }
 
 pub struct MediaCapture {
@@ -30,6 +43,7 @@ pub struct MediaCapture {
     pub(crate) diagnostic_rx: Receiver<MediaDiagnostic>,
     audio: Option<CaptureWorker>,
     screen: Option<CaptureWorker>,
+    screen_refresh: Arc<AtomicBool>,
     audio_tx: audio::Producer,
     screen_tx: SyncSender<ScreenCaptureResult>,
     diagnostic_tx: mpsc::Sender<MediaDiagnostic>,
@@ -51,13 +65,14 @@ impl Drop for CaptureWorker {
 }
 
 fn capture(command: &mut Command, cancelled: &AtomicBool) -> std::io::Result<Output> {
-    capture_output(command, cancelled, None)
+    capture_output(command, cancelled, None, std::time::Duration::from_secs(5))
 }
 
 fn capture_output(
     command: &mut Command,
     cancelled: &AtomicBool,
     audio: Option<audio::Producer>,
+    timeout: std::time::Duration,
 ) -> std::io::Result<Output> {
     use std::time::{Duration, Instant};
     #[cfg(windows)]
@@ -100,7 +115,7 @@ fn capture_output(
                 Ok(None)
                     if !cancelled.load(Ordering::Relaxed)
                         && ((streaming && received_pcm.load(Ordering::Relaxed))
-                            || started.elapsed() < Duration::from_secs(5)) =>
+                            || started.elapsed() < timeout) =>
                 {
                     thread::park_timeout(Duration::from_millis(20))
                 }
@@ -162,6 +177,7 @@ pub fn spawn_media(screen_enabled: bool) -> Result<MediaCapture, String> {
         diagnostic_rx,
         audio: None,
         screen: None,
+        screen_refresh: Arc::default(),
         audio_tx,
         screen_tx,
         diagnostic_tx,
@@ -172,6 +188,17 @@ pub fn spawn_media(screen_enabled: bool) -> Result<MediaCapture, String> {
 }
 
 impl MediaCapture {
+    pub(crate) fn request_screen_frame(&self) {
+        if let Some(worker) = self
+            .screen
+            .as_ref()
+            .and_then(|worker| worker.thread.as_ref())
+        {
+            self.screen_refresh.store(true, Ordering::Release);
+            worker.thread().unpark();
+        }
+    }
+
     pub(crate) fn set_mic(&mut self, enabled: bool) -> Result<(), String> {
         if self.audio.is_some() == enabled {
             return Ok(());
@@ -223,6 +250,7 @@ impl MediaCapture {
                     ]),
                     &audio_cancel,
                     Some(audio_tx),
+                    std::time::Duration::from_secs(5),
                 );
                 if !audio_cancel.load(Ordering::Relaxed) {
                     let detail = match result {
@@ -262,20 +290,34 @@ impl MediaCapture {
         let screen_cancel = Arc::clone(&cancel);
         let screen_tx = self.screen_tx.clone();
         let screen_diagnostic_tx = self.diagnostic_tx.clone();
+        let screen_refresh = Arc::clone(&self.screen_refresh);
+        let actl = std::env::var_os("ACTL_BIN")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .map(|exe| exe.with_file_name("actl.exe"))
+            });
         let screen_thread = thread::Builder::new()
             .name("actl-realtime-screen".into())
             .spawn(move || {
                 while !screen_cancel.load(Ordering::Relaxed) {
+                    screen_refresh.swap(false, Ordering::AcqRel);
                     let started = std::time::Instant::now();
+                    let capture_started_ms = actl_core::state::unix_ms();
                     let output = capture(
                         Command::new("ffmpeg").args([
                             "-hide_banner",
                             "-loglevel",
                             "error",
+                            "-filter_threads",
+                            "1",
                             "-f",
                             "gdigrab",
+                            // FFmpeg probes the source before the first JPEG. A slow
+                            // source rate adds startup latency even for a one-frame grab.
                             "-framerate",
-                            "1",
+                            "30",
                             "-i",
                             "desktop",
                             "-frames:v",
@@ -293,16 +335,30 @@ impl MediaCapture {
                         &screen_cancel,
                     );
                     let result = match output {
-                        Ok(output) => ScreenCaptureResult {
-                            started,
-                            jpeg: output.stdout,
-                            exit_code: output.status.code(),
-                            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                            error: None,
-                        },
+                        Ok(output) => {
+                            let desktop = if output.status.success()
+                                && crate::validate_screen_frame(&output.stdout).is_ok()
+                            {
+                                actl.as_deref()
+                                    .and_then(|actl| probe_desktop(actl, started, &screen_cancel))
+                            } else {
+                                None
+                            };
+                            ScreenCaptureResult {
+                                started,
+                                capture_started_ms,
+                                jpeg: output.stdout,
+                                desktop,
+                                exit_code: output.status.code(),
+                                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                                error: None,
+                            }
+                        }
                         Err(error) => ScreenCaptureResult {
                             started,
+                            capture_started_ms,
                             jpeg: Vec::new(),
+                            desktop: None,
                             exit_code: None,
                             stderr: String::new(),
                             error: Some(error.to_string()),
@@ -328,7 +384,9 @@ impl MediaCapture {
                         break;
                     }
                     let elapsed = started.elapsed();
-                    if elapsed < std::time::Duration::from_millis(1000) {
+                    if elapsed < std::time::Duration::from_millis(1000)
+                        && !screen_refresh.load(Ordering::Acquire)
+                    {
                         thread::park_timeout(std::time::Duration::from_millis(1000) - elapsed);
                     }
                 }
@@ -341,6 +399,33 @@ impl MediaCapture {
         self.screen_enabled = true;
         Ok(())
     }
+}
+
+fn probe_desktop(
+    actl: &std::path::Path,
+    capture_started: std::time::Instant,
+    cancelled: &AtomicBool,
+) -> Option<desktop_context::Observation> {
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
+    let output = capture_output(
+        crate::notepad::local_actl(actl)
+            .args(["list-windows", "--native"])
+            .stdin(Stdio::null()),
+        cancelled,
+        None,
+        desktop_context::PROBE_BUDGET,
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    if envelope["ok"] != true {
+        return None;
+    }
+    desktop_context::observe(&envelope["data"], capture_started)
 }
 
 fn discover_audio_device(cancelled: &AtomicBool) -> Option<String> {
@@ -386,6 +471,7 @@ pub(crate) fn test_capture() -> (MediaCapture, audio::Producer) {
             diagnostic_rx,
             audio: None,
             screen: None,
+            screen_refresh: Arc::default(),
             audio_tx: audio_tx.clone(),
             screen_tx,
             diagnostic_tx,
@@ -395,11 +481,15 @@ pub(crate) fn test_capture() -> (MediaCapture, audio::Producer) {
 }
 
 #[cfg(test)]
-pub(crate) fn test_screen_capture() -> (MediaCapture, SyncSender<ScreenCaptureResult>) {
-    let (mut media, _) = test_capture();
+pub(crate) fn test_screen_capture() -> (
+    MediaCapture,
+    SyncSender<ScreenCaptureResult>,
+    audio::Producer,
+) {
+    let (mut media, audio) = test_capture();
     media.screen_enabled = true;
     let screen = media.screen_tx.clone();
-    (media, screen)
+    (media, screen, audio)
 }
 
 #[cfg(test)]

@@ -185,7 +185,7 @@ impl WindowSession {
                         || paths.stop_requested()
                         || paths.read_realtime_control(&id).is_some_and(|control| {
                             matches!(control.command.as_str(), "pause" | "takeover" | "stop")
-                                || (tool == vision_decision::TOOL
+                                || (matches!(tool, interaction::INTERACT | vision_decision::TOOL)
                                     && control.command == "screen_off")
                         })
                 };
