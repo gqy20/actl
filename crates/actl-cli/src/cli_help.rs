@@ -128,6 +128,7 @@ pub(crate) fn command_name(cmd: &Command) -> &'static str {
         Command::BrowserTargets { .. } => "browser-targets",
         Command::BrowserScreenshot { .. } => "browser-screenshot",
         Command::BrowserDrag { .. } => "browser-drag",
+        Command::BrowserCanvas(_) => "browser-canvas",
         Command::ChallengeSolve { .. } => "challenge-solve",
         Command::AppRegister { .. } => "app-register",
         Command::AppList => "app-list",

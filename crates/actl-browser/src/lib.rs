@@ -10,6 +10,7 @@
 //! - 会话文件落 actl 数据目录,launcher 保证 user-data-dir 绝对化与调试端口出现,
 //!   否则启动即失败(docs/72 §11 不变量:自启实例必须总能经 CDP 优雅关闭)。
 
+pub mod canvas_input;
 pub mod challenge;
 pub mod collect;
 pub mod deep;

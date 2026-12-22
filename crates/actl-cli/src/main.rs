@@ -1013,6 +1013,7 @@ pub(crate) fn dispatch(command: &Command) -> Result<CommandOutput, CtlError> {
             target: target.as_deref(),
             timeout: *timeout,
         }),
+        Command::BrowserCanvas(args) => browser::canvas_cmd(args),
         Command::ChallengeSolve {
             session,
             track_css,

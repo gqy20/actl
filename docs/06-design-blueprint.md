@@ -570,6 +570,15 @@ browser-drag --session <id> --from X,Y --to X,Y [--human] [--seed N] [--target T
                                      # (峰值速度 ~72% 行程+过冲回拉+臂漂移
                                      # ±2px+事件间隔按时间轴,种子确定可回放);
                                      # 效果归调用方谓词,本命令只报送达
+browser-canvas --session <id> --plan <json> [--timeout ms]
+                                     # 自有浏览器同一连接内顺序派发 1..=64 步。
+                                     # 根字段 url、canvas、viewport、steps。
+                                     # click(selector)、tap(at)、drag(from,to)、
+                                     # text(editor,text，以 Escape 结束编辑)。
+                                     # 坐标为视口 CSS 像素 [x,y]。每步核对 URL、
+                                     # 视口尺寸、遮挡或编辑器焦点。遇错或急停
+                                     # 终止后续步骤，拖动尝试释放已按下的鼠标。
+                                     # 返回送达计数与耗时，图形效果另行核验。
 browser-verify --session <id> --challenge
                                      # 挑战存在性断言(2026-10-14):扫描页面
                                      # (title/script src/iframe src/DOM 标记)

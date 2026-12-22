@@ -374,6 +374,29 @@ pub(crate) fn drag_cmd(args: DragArgs<'_>) -> Result<CommandOutput, CtlError> {
     .map(Into::into)
 }
 
+#[derive(clap::Args, Debug)]
+pub(crate) struct CanvasArgs {
+    /// Session id from browser-launch
+    #[arg(long)]
+    session: String,
+    /// UTF-8 JSON input plan
+    #[arg(long)]
+    plan: std::path::PathBuf,
+    /// Batch deadline in milliseconds, capped at 30000
+    #[arg(long)]
+    timeout: Option<u64>,
+}
+
+pub(crate) fn canvas_cmd(args: &CanvasArgs) -> Result<CommandOutput, CtlError> {
+    use std::io::Read;
+    let mut plan = String::new();
+    std::fs::File::open(&args.plan)
+        .and_then(|file| file.take(64 * 1024 + 1).read_to_string(&mut plan))
+        .map_err(|error| CtlError::protocol(format!("cannot read canvas plan: {error}")))?;
+    actl_browser::canvas_input::execute(&paths(), &args.session, &plan, args.timeout)
+        .map(Into::into)
+}
+
 /// challenge-solve 的 CLI 参数束(v1 CSS-only——真实挑战的选择器面
 /// 是 CSS 惯例;XPath 需要时按 spec 扩)。
 pub(crate) struct SolveArgs<'a> {

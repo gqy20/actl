@@ -23,12 +23,42 @@ fn normalize(mut v: Value) -> Value {
 }
 
 #[test]
+fn canvas_rejects_out_of_range_plan_before_connecting() {
+    let path =
+        std::env::temp_dir().join(format!("actl-canvas-contract-{}.json", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"{"url":"https://example.test/","viewport":[1200,800],
+        "canvas":"canvas","steps":[{"kind":"drag","from":[10,10],"to":[17000,10]}]}"#,
+    )
+    .unwrap();
+    let (exit, output) = actl(&[
+        "browser-canvas",
+        "--session",
+        "unknown",
+        "--plan",
+        path.to_str().unwrap(),
+    ]);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(exit, 2);
+    assert_eq!(
+        normalize(serde_json::from_str(&output).unwrap()),
+        serde_json::json!({
+            "version":"1","ok":false,"command":"browser-canvas",
+            "error":{"code":"PROTOCOL","message":"canvas plan requires HTTP(S) URL, canvas selector and 1..=64 valid steps",
+                "hint":"fix the command arguments (see `actl <cmd> -h`)"}
+        })
+    );
+}
+
+#[test]
 fn help_has_four_elements() {
     for cmd in [
         "browser-launch",
         "browser-navigate",
         "browser-read",
         "browser-click",
+        "browser-canvas",
         "browser-close",
         "browser-netlog",
         "browser-targets",

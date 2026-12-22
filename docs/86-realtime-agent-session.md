@@ -236,6 +236,16 @@ GDI 单帧抓取使用较高的 FFmpeg 输入帧率缩短启动探测，采集�
 - 独立程序 `actl-realtime.exe --text-stdin` 从标准输入读 UTF-8 文本，每行一条，沿同一个会话提交给真实 Qwen。停止短句走本地取消。发送端可在观察到响应完成或工具事件后再发下一行。EOF 后等待在途响应和工具收尾，整轮最多 90 秒。这个入口关闭媒体并仅注册只读桌面工具，适合测文本到模型再到 ACTL 观察。
 - 真实 Windows 点击用 [设置应用导航工作流](../skills/actl/workflows/settings-apps-navigation.yml) 验证。用实际 HWND 和起始页、目标页的独有控件绑定，用现有 ACTL 授权运行。冷启动先独立记录启动到窗口就绪，再执行同一个导航步骤，避免把窗口加载耗时计入点击。
 
+### 浏览器画布输入对比
+
+在独立浏览器的空白 Excalidraw 会话，使用 [审批流程图输入计划](../fixtures/realtime/excalidraw-approval.json) 验证 7 个节点、8 条箭头和 10 处文字。该计划使用中文工具栏及 1234×700 CSS 像素视口。画布批量命令复用同一连接，动作前检查 URL、视口、点位命中及编辑器焦点。截图用于最终核对图形；命令的送达报告单独保留。
+
+```powershell
+actl browser-canvas --session <session> --plan fixtures/realtime/excalidraw-approval.json --timeout 20000
+```
+
+本机运行中 61 步送达耗时 6.74 秒，截图确认图形和文字完整。菜单覆盖落笔点时，动作前拒发，送达数为零。模拟父进程在首个画布拖动按下时关闭控制管道，浏览器收到抬起事件，批次返回 `ABORTED`，随后步骤没有派发。语音触发、场景坐标重规划和逐条连线绑定核验仍需单独验证。
+
 ### WebRTC 传输对比
 
 开发入口使用独立 Chromium profile，把同一段语音和同一张合成屏幕送入两条线路。WebSocket 以 16 kHz PCM 小块和每轮最后一张 JPEG 提交，WebRTC 以音频轨和每秒两帧的 640×480 视频轨发送。两路使用同一个模型、文字输出和 `representation_compact=normal`。测试通过返回的 `ACTL BLUE` 核对模型确实看到了画面。合成屏幕无需访问桌面，测试入口也无需启动显示端。

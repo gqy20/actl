@@ -4,7 +4,6 @@
 //! help 注入(build_cli)拆至 cli_help.rs(file-lines 治理)。
 
 use clap::{Parser, Subcommand};
-
 #[derive(Parser)]
 #[command(
     name = "actl",
@@ -16,7 +15,6 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
-/// snapshot 视图参数(06 §3.2 L2 投影;值域扩展属 spec 提交)。
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewMode {
     /// Keep only Document content subtrees (web/document body); drop app chrome
@@ -1264,6 +1262,8 @@ pub(crate) enum Command {
         #[arg(long)]
         timeout: Option<u64>,
     },
+    /// Dispatch a bounded input plan on an ACTL-owned canvas.
+    BrowserCanvas(crate::browser::CanvasArgs),
     /// Solve a presented slider challenge (detect → ZNCC gap → human-shaped drag → validate; bounded retries, honest failure)
     ChallengeSolve {
         /// Session id from browser-launch
