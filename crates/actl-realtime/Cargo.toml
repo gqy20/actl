@@ -14,10 +14,10 @@ serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
 rustls.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 
 [dev-dependencies]
-serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "=3.1.0", default-features = false, features = ["deserialize"] }
 
 [lints]
 workspace = true
